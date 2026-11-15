@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Developer Tools - IPO Tracker</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <header>
+        <h1>IPO Tracker</h1>
+    </header>
+    
+    <div class="nav-links">
+        <a href="/">Dashboard</a>
+        <a href="/apply-ipo.html">Apply IPO</a>
+        <a href="/add-applicant.html">Applicants</a>
+        <a href="/developer-tools.html" style="color: #dc3545; font-weight: bold;">Dev Tools</a>
+    </div>
+
+    <div class="container">
+        <div id="statusMessage" class="message"></div>
+
+        <div class="card" style="border-top: 5px solid #dc3545;">
+            <h2 style="color: #dc3545;">Developer & Testing Tools</h2>
+            <p style="font-size: 0.9rem; color: #555;">Use these tools to clean up your database during the testing phase.</p>
+            
+            <!-- Partial Wipe (UI Button) -->
+            <div style="background-color: #f8d7da; border: 1px solid #f5c6cb; padding: 1rem; border-radius: 6px; margin: 1.5rem 0;">
+                <h3 style="margin-top: 0; font-size: 1.1rem; color: #721c24;">Partial Reset: Clear Transactions Only</h3>
+                <p style="font-size: 0.85rem; color: #721c24; margin-bottom: 1rem;">
+                    This action will safely delete all Applications, Allotments, and Sales. It will also reset all Bank Account blocked balances to ₹0. <br><br>
+                    <strong>Your Applicant Profiles, Bank/DP Accounts, and IPO Master data will NOT be deleted.</strong>
+                </p>
+                <button class="btn-cancel" style="background-color: #dc3545; color: white; width: 100%; border: none;" onclick="resetTransactions()">Wipe Transaction Data</button>
+            </div>
+
+            <!-- Full Wipe (Terminal Command) -->
+            <div style="background-color: #e2e3e5; border: 1px solid #d6d8db; padding: 1rem; border-radius: 6px;">
+                <h3 style="margin-top: 0; font-size: 1.1rem; color: #383d41;">Full Database Wipe (Master Data Included)</h3>
+                <p style="font-size: 0.85rem; color: #383d41; margin-bottom: 0;">
+                    To completely erase everything including all Applicant and IPO master records, please stop your Node server and run this command in your terminal:<br><br>
+                    <code style="background: #212529; color: #0f0; padding: 0.5rem; border-radius: 4px; display: block; text-align: center; font-family: monospace;">npx prisma db push --force-reset</code>
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        async function resetTransactions() {
+            if (!confirm('WARNING: Are you sure you want to delete all Applications, Allotments, and Sales? This cannot be undone.')) {
+                return;
+            }
+
+            const statusMsg = document.getElementById('statusMessage');
+            statusMsg.style.display = 'none';
+
+            try {
+                const response = await fetch('/api/dev/reset-transactions', {
+                    method: 'DELETE'
+                });
+
+                if (response.ok) {
+                    statusMsg.textContent = 'All transaction data has been wiped and bank balances reset to zero!';
+                    statusMsg.className = 'message msg-success';
+                    statusMsg.style.display = 'block';
+                    window.scrollTo(0, 0);
+                } else {
+                    const data = await response.json();
+                    statusMsg.textContent = data.error || 'Failed to reset data.';
+                    statusMsg.className = 'message msg-error';
+                    statusMsg.style.display = 'block';
+                }
+            } catch (error) {
+                statusMsg.textContent = 'Network error during reset.';
+                statusMsg.className = 'message msg-error';
+                statusMsg.style.display = 'block';
+            }
+        }
+    </script>
+</body>
+</html>

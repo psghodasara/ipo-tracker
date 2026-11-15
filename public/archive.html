@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Archive - IPO Tracker</title>
+    <link rel="stylesheet" href="/style.css">
+    <style>
+        .ipo-header:hover { background-color: #e9ecef !important; }
+        .bid-row:hover { background-color: #f8f9fa; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>IPO Tracker</h1>
+    </header>
+    
+    <div class="nav-links">
+        <a href="/">Dashboard</a>
+        <a href="/archive.html" style="font-weight: bold; color: #17a2b8;">Archive</a>
+        <a href="/apply-ipo.html">Apply IPO</a>
+        <a href="/manage-accounts.html">Accounts</a>
+    </div>
+
+    <div class="container">
+        <h2 style="color: #6c757d; border-bottom: 2px solid #dee2e6; padding-bottom: 0.5rem;">Completed Lifecycles (History)</h2>
+        
+        <div id="archiveContainer" style="margin-top: 1.5rem;">
+            <div class="card" style="text-align: center; padding: 2rem;">Loading history...</div>
+        </div>
+    </div>
+
+    <script>
+        const formatShortDate = (isoString) => {
+            if (!isoString) return '-';
+            const d = new Date(isoString);
+            return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+        };
+
+        async function fetchArchiveData() {
+            try {
+                const response = await fetch('/api/applications');
+                const allApplications = await response.json();
+                
+                const archivedApps = allApplications.filter(app => 
+                    app.status === 'Unallotted' || app.status === 'Sold'
+                );
+
+                const container = document.getElementById('archiveContainer');
+                container.innerHTML = '';
+
+                if (archivedApps.length === 0) {
+                    container.innerHTML = '<div class="card" style="text-align: center; color: #666;">No archived history found.</div>';
+                    return;
+                }
+
+                // Group by IPO
+                const groupedByIpo = archivedApps.reduce((acc, app) => {
+                    const ipoName = app.ipo.name;
+                    if (!acc[ipoName]) acc[ipoName] = [];
+                    acc[ipoName].push(app);
+                    return acc;
+                }, {});
+
+                for (const [ipoName, bids] of Object.entries(groupedByIpo)) {
+                    const ipo = bids[0].ipo;
+                    const ipoGroupId = 'archive-group-' + ipo.id;
+                    
+                    // Aggregate P&L for this specific IPO
+                    let ipoTotalPnl = 0;
+                    bids.forEach(app => {
+                        if (app.status === 'Sold' && app.allotment) {
+                            const totalSalesValue = app.allotment.sales.reduce((sum, s) => sum + s.totalSaleAmount, 0);
+                            const costBasis = app.allotment.allottedQty * app.allotment.allottedRate;
+                            ipoTotalPnl += (totalSalesValue - costBasis);
+                        }
+                    });
+
+                    const pnlColor = ipoTotalPnl >= 0 ? '#28a745' : '#dc3545';
+                    const pnlSign = ipoTotalPnl >= 0 ? '+' : '-';
+                    const dateStr = `O:${formatShortDate(ipo.openDate)} | C:${formatShortDate(ipo.closeDate)} | A:${formatShortDate(ipo.allotmentDate)} | L:${formatShortDate(ipo.listingDate)}`;
+
+                    let groupHtml = `
+                        <div class="card" style="margin-bottom: 1.5rem; border-top: 5px solid #6c757d; padding: 0; overflow: hidden;">
+                            
+                            <!-- Level 1: Expandable IPO Header -->
+                            <div class="ipo-header" style="background-color: #f8f9fa; padding: 1rem; cursor: pointer; transition: background-color 0.2s;" onclick="toggleVisibility('${ipoGroupId}')">
+                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
+                                    <h2 style="margin: 0; font-size: 1.15rem; color: #333; border: none; padding: 0;">${ipoName}</h2>
+                                    <span style="background: #e9ecef; padding: 0.2rem 0.6rem; border-radius: 12px; font-size: 0.8rem; font-weight: bold; color: #495057;">${bids.length} Bids</span>
+                                </div>
+                                <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.75rem; color: #555;">
+                                    <span style="margin-right: 10px;">${dateStr}</span>
+                                    <span style="color: ${pnlColor}; font-weight: bold; font-size: 0.95rem;">P&L: ${pnlSign}₹${Math.abs(ipoTotalPnl).toLocaleString('en-IN')}</span>
+                                </div>
+                            </div>
+                            
+                            <!-- Level 2: Bid List -->
+                            <div id="${ipoGroupId}" style="display: none; border-top: 1px solid #dee2e6;">
+                    `;
+
+                    bids.forEach((app, index) => {
+                        const borderStyle = (index === bids.length - 1) ? 'none' : '1px solid #eee';
+                        const isSold = app.status === 'Sold';
+                        
+                        let bidPnlDisplay = '';
+                        if (isSold && app.allotment) {
+                            const totalSalesValue = app.allotment.sales.reduce((sum, s) => sum + s.totalSaleAmount, 0);
+                            const costBasis = app.allotment.allottedQty * app.allotment.allottedRate;
+                            const realizedPnl = totalSalesValue - costBasis;
+                            const color = realizedPnl >= 0 ? '#28a745' : '#dc3545';
+                            const sign = realizedPnl >= 0 ? '+' : '-';
+                            bidPnlDisplay = `<span style="color: ${color}; font-weight: bold;">${sign}₹${Math.abs(realizedPnl).toLocaleString('en-IN')}</span>`;
+                        } else {
+                            bidPnlDisplay = `<span style="color: #6c757d;">Refunded</span>`;
+                        }
+                        
+                        groupHtml += `
+                            <!-- Expandable Bid Row -->
+                            <div class="bid-row" style="padding: 1rem; border-bottom: ${borderStyle}; cursor: pointer; transition: background-color 0.2s;" onclick="toggleVisibility('archive-details-${app.id}')">
+                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
+                                    <strong style="font-size: 1.05rem; color: #212529;">${app.applicant.name}</strong>
+                                    <span style="background: ${isSold ? '#d4edda' : '#e2e3e5'}; color: ${isSold ? '#155724' : '#383d41'}; padding: 0.15rem 0.5rem; border-radius: 4px; font-size: 0.75rem; font-weight: bold; text-transform: uppercase;">${app.status}</span>
+                                </div>
+                                <div style="display: flex; justify-content: space-between; font-size: 0.85rem; color: #495057;">
+                                    <span>Applied: <strong>${app.appliedQty}</strong> | Allotted: <strong>${isSold ? app.allotment.allottedQty : '0'}</strong></span>
+                                    ${bidPnlDisplay}
+                                </div>
+
+                                <!-- Level 3: Details (No buttons in Archive) -->
+                                <div id="archive-details-${app.id}" style="display: none; margin-top: 1rem; border-top: 1px dashed #ccc; padding-top: 1rem;">
+                                    <div style="background-color: #e9ecef; padding: 0.6rem; border-radius: 4px; font-size: 0.8rem; color: #495057;">
+                                        <strong>Bank:</strong> ${app.bankAccount.bankName} (${app.bankAccount.accountNo.slice(-4)}) <br>
+                                        <strong>DP:</strong> ${app.dpAccount.dpName}
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    });
+
+                    groupHtml += `</div></div>`;
+                    container.innerHTML += groupHtml;
+                }
+
+            } catch (error) {
+                document.getElementById('archiveContainer').innerHTML = '<div class="card" style="text-align: center; color: red;">Failed to load data.</div>';
+            }
+        }
+
+        window.toggleVisibility = function(id) {
+            const el = document.getElementById(id);
+            el.style.display = (el.style.display === 'none') ? 'block' : 'none';
+        };
+
+        document.addEventListener('DOMContentLoaded', fetchArchiveData);
+    </script>
+</body>
+</html>

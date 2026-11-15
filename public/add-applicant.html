@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IPO Tracker</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <header>
+        <h1>IPO Tracker</h1>
+    </header>
+    
+    <div class="nav-links">
+        <a href="/">Dashboard</a>
+        <a href="/add-applicant.html">Add Applicant</a>
+        <a href="/applicant-list.html">Manage Applicants</a>
+    </div>
+
+    <div class="container">
+        <div class="card">
+            <h2>Add New Applicant Profile</h2>
+            
+            <div id="successMessage" class="message msg-success">
+                Record saved successfully! <a href="/applicant-list.html">View all saved applicants</a> or add another below.
+            </div>
+            
+            <div id="errorMessage" class="message msg-error"></div>
+
+            <form id="applicantForm" onsubmit="submitApplicant(event)">
+                <div class="form-group">
+                    <label>Applicant Name (Must be Unique)</label>
+                    <input type="text" id="name" required placeholder="e.g. Rahul Sharma">
+                </div>
+                
+                <div class="data-row">
+                    <div class="form-group">
+                        <label>Aadhaar Number</label>
+                        <input type="text" id="aadhaarNo" placeholder="12-digit number">
+                    </div>
+                    <div class="form-group">
+                        <label>PAN Number</label>
+                        <!-- autocapitalize and text-transform optimize the mobile keyboard for PAN entry -->
+                        <input type="text" id="panNo" placeholder="10-character alphanumeric" style="text-transform: uppercase;" autocapitalize="characters">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Mobile Number</label>
+                    <input type="tel" id="mobileNo" placeholder="10-digit mobile number">
+                </div>
+
+                <div class="form-group">
+                    <label>Address Details</label>
+                    <textarea id="address" rows="3" placeholder="Full residential address..."></textarea>
+                </div>
+
+                <div class="btn-group">
+                    <button type="submit" class="btn-primary">Save Applicant Profile</button>
+                    <a href="/applicant-list.html" class="btn-secondary">View Saved Applicants</a>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        async function submitApplicant(e) {
+            e.preventDefault();
+            
+            const successMsg = document.getElementById('successMessage');
+            const errorMsg = document.getElementById('errorMessage');
+            
+            // Hide messages on new submission
+            successMsg.style.display = 'none';
+            errorMsg.style.display = 'none';
+            
+            const payload = {
+                name: document.getElementById('name').value.trim(),
+                aadhaarNo: document.getElementById('aadhaarNo').value.trim(),
+                panNo: document.getElementById('panNo').value.trim().toUpperCase(),
+                mobileNo: document.getElementById('mobileNo').value.trim(),
+                address: document.getElementById('address').value.trim()
+            };
+
+            try {
+                const response = await fetch('/api/applicant-master', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    // Show success message and clear form
+                    successMsg.style.display = 'block';
+                    document.getElementById('applicantForm').reset();
+                    // Scroll to top to ensure the user sees the success message
+                    window.scrollTo(0, 0);
+                } else {
+                    // Show specific error message (e.g., unique name constraint)
+                    errorMsg.textContent = data.error || 'Failed to save applicant.';
+                    errorMsg.style.display = 'block';
+                    window.scrollTo(0, 0);
+                }
+            } catch (error) {
+                errorMsg.textContent = 'Network error while saving applicant. Please try again.';
+                errorMsg.style.display = 'block';
+                window.scrollTo(0, 0);
+            }
+        }
+    </script>
+</body>
+</html>

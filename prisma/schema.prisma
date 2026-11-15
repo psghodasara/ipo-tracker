@@ -1,0 +1,110 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+// 1. Applicant Master List
+model ApplicantMaster {
+  id          Int                 @id @default(autoincrement())
+  name        String              @unique
+  aadhaarNo   String?
+  panNo       String?
+  mobileNo    String?
+  address     String?
+  // Relations
+  bankAccounts BankAccountDetail[]
+  dpAccounts   DpAccountDetail[]
+  applications Application[]       // <-- Add this line
+}
+
+// 2. Bank Account Details
+model BankAccountDetail {
+  id            Int             @id @default(autoincrement())
+  applicantId   Int
+  applicant     ApplicantMaster @relation(fields: [applicantId], references: [id])
+  bankName      String
+  accountNo     String
+  blockedAmount Float           @default(0)
+  isDefault     Boolean         @default(false)
+  applications  Application[]
+}
+
+// 3. DP Account Details
+model DpAccountDetail {
+  id            Int             @id @default(autoincrement())
+  applicantId   Int
+  applicant     ApplicantMaster @relation(fields: [applicantId], references: [id])
+  dpName        String
+  dpId          String
+  isDefault     Boolean         @default(false)
+  applications  Application[]
+}
+
+model Ipo {
+  id            Int           @id @default(autoincrement())
+  name          String
+  openDate      DateTime?
+  closeDate     DateTime?
+  price         Float         // Replaces lowerPrice and upperPrice
+  lotSize       Int           
+  individualQty Int?
+  sHniQty       Int?
+  bHniQty       Int?
+  allotmentDate DateTime?
+  listingDate   DateTime?
+  ipoSize       String?
+  applications  Application[] 
+}
+
+model Application {
+  id                 Int               @id @default(autoincrement())
+  
+  ipoId              Int
+  ipo                Ipo               @relation(fields: [ipoId], references: [id])
+  
+  applicantId        Int
+  applicant          ApplicantMaster   @relation(fields: [applicantId], references: [id])
+  
+  bankAccountId      Int
+  bankAccount        BankAccountDetail @relation(fields: [bankAccountId], references: [id])
+  
+  dpAccountId        Int
+  dpAccount          DpAccountDetail   @relation(fields: [dpAccountId], references: [id])
+  
+  applicationDate    DateTime          @default(now())
+  applicationType    String            // Retail, sHNI, bHNI
+  appliedQty         Int
+  rate               Float
+  totalAppliedAmount Float
+  
+  status             String            @default("Applied") 
+  
+  allotment          Allotment?
+}
+
+model Allotment {
+  id                  Int         @id @default(autoincrement())
+  applicationId       Int         @unique
+  application         Application @relation(fields: [applicationId], references: [id])
+  
+  allottedQty         Int
+  allottedRate        Float
+  totalAllottedAmount Float
+  
+  sales               Sale[]
+}
+
+model Sale {
+  id              Int       @id @default(autoincrement())
+  allotmentId     Int
+  allotment       Allotment @relation(fields: [allotmentId], references: [id])
+  
+  soldQty         Int
+  soldRate        Float
+  totalSaleAmount Float
+  saleDate        DateTime  @default(now())
+}
