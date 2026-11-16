@@ -416,6 +416,65 @@ app.delete('/api/applications/:id', async (req, res) => {
   }
 });
 
+// READ: Fetch DP Accounts with dynamic script-by-script holding portfolio
+app.get('/api/dp-portfolio', async (req, res) => {
+  try {
+    const dpAccounts = await prisma.dpAccountDetail.findMany({
+      include: {
+        applicant: true,
+        applications: {
+          where: {
+            status: { in: ['Allotted', 'Partially Allotted'] }
+          },
+          include: {
+            ipo: true,
+            allotment: {
+              include: { sales: true }
+            }
+          }
+        }
+      }
+    });
+
+    const portfolio = dpAccounts.map(dp => {
+      let totalDpHoldingValue = 0;
+      const scripts = [];
+
+      dp.applications.forEach(app => {
+        if (app.allotment) {
+          const soldQty = app.allotment.sales.reduce((sum, s) => sum + s.soldQty, 0);
+          const remainingQty = app.allotment.allottedQty - soldQty;
+          if (remainingQty > 0) {
+            const purchaseValue = remainingQty * app.allotment.allottedRate;
+            totalDpHoldingValue += purchaseValue;
+            scripts.push({
+              ipoName: app.ipo.name,
+              allottedQty: app.allotment.allottedQty,
+              soldQty,
+              remainingQty,
+              allottedRate: app.allotment.allottedRate,
+              purchaseValue
+            });
+          }
+        }
+      });
+
+      return {
+        id: dp.id,
+        applicantName: dp.applicant.name,
+        dpName: dp.dpName,
+        dpId: dp.dpId,
+        totalDpHoldingValue,
+        scripts
+      };
+    });
+
+    res.json(portfolio);
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load DP portfolio.' });
+  }
+});
+
 // CREATE: Process Allotment & Unblock Funds
 app.post('/api/allotments', async (req, res) => {
   const { applicationId, allottedQty, allottedRate } = req.body;
@@ -460,6 +519,9 @@ app.post('/api/allotments', async (req, res) => {
 
       // 6. Release unused funds back to the Bank Account's blocked amount
       if (refundAmount > 0) {
+
+        // Inside app.post('/api/allotments') transaction:
+        // Release ALL blocked funds from the Bank Account (refund goes to balance, allotted goes to equity)
         await tx.bankAccountDetail.update({
           where: { id: appRecord.bankAccountId },
           data: { 
@@ -469,7 +531,6 @@ app.post('/api/allotments', async (req, res) => {
           }
         });
       }
-
       return { newStatus, refundAmount };
     });
 
