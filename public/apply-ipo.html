@@ -28,10 +28,13 @@
             <form id="applicationForm" onsubmit="submitApplication(event)">
                 
                 <div class="form-group">
-                    <label>Select Open IPO</label>
+                    <label>Search & Select IPO</label>
+                    <input type="text" id="ipoSearchInput" placeholder="Type any part of IPO name or SME/Mainboard..."
+                        oninput="filterIpoDropdown()" style="margin-bottom: 0.45rem;">
                     <select id="ipoId" required onchange="calculateLots()">
                         <option value="">Loading IPOs...</option>
                     </select>
+                    <small id="ipoFilterHint" style="color: #666; display: block; margin-top: 0.25rem;">Showing 10 most recent IPOs</small>
                 </div>
 
                 <div class="form-group">
@@ -99,8 +102,51 @@
         let globalBanks = [];
         let globalDps = [];
 
+        function getSortedIpos(list) {
+            return [...list].sort((a, b) => {
+                const dateA = a.openDate ? new Date(a.openDate).getTime() : 0;
+                const dateB = b.openDate ? new Date(b.openDate).getTime() : 0;
+                if (dateB !== dateA) return dateB - dateA;
+                return b.id - a.id;
+            });
+        }
+
+        function filterIpoDropdown() {
+            const query = (document.getElementById('ipoSearchInput').value || '').trim().toLowerCase();
+            const ipoSelect = document.getElementById('ipoId');
+            const hint = document.getElementById('ipoFilterHint');
+            const previouslySelected = ipoSelect.value;
+
+            const sorted = getSortedIpos(globalIpos);
+            let matches;
+
+            if (!query) {
+                matches = sorted.slice(0, 10);
+                hint.textContent = `Showing ${matches.length} most recent IPOs (type above to search all ${sorted.length})`;
+            } else {
+                matches = sorted.filter(ipo =>
+                    ipo.name.toLowerCase().includes(query) ||
+                    (ipo.ipoType && ipo.ipoType.toLowerCase().includes(query))
+                );
+                hint.textContent = `Found ${matches.length} matching IPO(s)`;
+            }
+
+            ipoSelect.innerHTML = '<option value="">Select an IPO...</option>';
+            matches.forEach(ipo => {
+                const typeTag = ipo.ipoType ? ` [${ipo.ipoType}]` : '';
+                const selected = String(ipo.id) === String(previouslySelected) ? 'selected' : '';
+                ipoSelect.innerHTML += `<option value="${ipo.id}" ${selected}>${ipo.name}${typeTag} (Lot: ${ipo.lotSize}, ₹${ipo.price})</option>`;
+            });
+
+            // Auto-select if search narrows down to exactly 1 IPO
+            if (query && matches.length === 1) {
+                ipoSelect.value = matches[0].id;
+            }
+
+            calculateLots();
+        }
+
         async function initPage() {
-            // Fetch Master Data
             const [ipoRes, appRes, bankRes, dpRes] = await Promise.all([
                 fetch('/api/ipos'),
                 fetch('/api/applicant-master'),
@@ -113,12 +159,8 @@
             globalBanks = await bankRes.json();
             globalDps = await dpRes.json();
 
-            // Populate IPO Dropdown
-            const ipoSelect = document.getElementById('ipoId');
-            ipoSelect.innerHTML = '<option value="">Select an Open IPO...</option>';
-            globalIpos.forEach(ipo => {
-                ipoSelect.innerHTML += `<option value="${ipo.id}">${ipo.name} (Lot: ${ipo.lotSize}, ₹${ipo.price})</option>`;
-            });
+            // Populate filtered IPO Dropdown (recent 10 by default)
+            filterIpoDropdown();
 
             // Populate Applicant Dropdown
             const appSelect = document.getElementById('applicantId');
@@ -142,20 +184,18 @@
             const userBanks = globalBanks.filter(b => b.applicantId === applicantId);
             const userDps = globalDps.filter(d => d.applicantId === applicantId);
 
-            // Populate Banks and pre-select the default
             userBanks.forEach(b => {
                 const isSelected = b.isDefault ? 'selected' : '';
                 bankSelect.innerHTML += `<option value="${b.id}" ${isSelected}>${b.bankName} - ${b.accountNo}</option>`;
             });
 
-            // Populate DPs and pre-select the default
             userDps.forEach(d => {
                 const isSelected = d.isDefault ? 'selected' : '';
                 dpSelect.innerHTML += `<option value="${d.id}" ${isSelected}>${d.dpName} - ${d.dpId}</option>`;
             });
         }
 
-        // Dynamic Lots Math Engine
+        // Dynamic Shares & Amount Engine (prefers scraped category quantities, falls back to lot math)
         function calculateLots() {
             const ipoId = parseInt(document.getElementById('ipoId').value);
             const appType = document.querySelector('input[name="appType"]:checked').value;
@@ -168,24 +208,26 @@
             }
 
             const ipo = globalIpos.find(i => i.id === ipoId);
+            if (!ipo) return;
+
             document.getElementById('rate').value = ipo.price;
 
-            let requiredLots = 1;
+            let totalShares = 0;
             const costPerLot = ipo.lotSize * ipo.price;
 
             if (appType === 'Retail') {
-                // Retail logic: defaults to minimum lot, ensuring total < 2L
-                requiredLots = 1; 
+                totalShares = ipo.individualQty && ipo.individualQty > 0 ? ipo.individualQty : ipo.lotSize;
             } else if (appType === 'sHNI') {
-                // sHNI logic: absolute minimum lots to cross strictly > ₹2,00,000 threshold
-                requiredLots = Math.ceil(200001 / costPerLot);
+                totalShares = ipo.sHniQty && ipo.sHniQty > 0
+                    ? ipo.sHniQty
+                    : Math.ceil(200001 / costPerLot) * ipo.lotSize;
             } else if (appType === 'bHNI') {
-                // bHNI logic: absolute minimum lots to cross strictly > ₹10,00,000 threshold
-                requiredLots = Math.ceil(1000001 / costPerLot);
+                totalShares = ipo.bHniQty && ipo.bHniQty > 0
+                    ? ipo.bHniQty
+                    : Math.ceil(1000001 / costPerLot) * ipo.lotSize;
             }
 
-            const totalShares = requiredLots * ipo.lotSize;
-            const totalAmount = totalShares * ipo.price;
+            const totalAmount = Number((totalShares * ipo.price).toFixed(2));
 
             document.getElementById('appliedQty').value = totalShares;
             document.getElementById('totalAppliedAmount').value = totalAmount;
@@ -219,8 +261,8 @@
                     statusMsg.className = 'message msg-success';
                     statusMsg.style.display = 'block';
                     document.getElementById('applicationForm').reset();
-                    handleApplicantChange(); 
-                    calculateLots(); 
+                    filterIpoDropdown();
+                    handleApplicantChange();
                 } else {
                     const data = await response.json();
                     statusMsg.textContent = data.error || 'Failed to submit application.';

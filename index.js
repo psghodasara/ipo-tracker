@@ -9,6 +9,14 @@ const PORT = process.env.PORT || 3000;
 
 const path = require('path');
 
+const cron = require('node-cron');
+const {
+  syncIposFromWeb,
+  getScraperStatus,
+  getErrorLogs,
+  clearErrorStatus
+} = require('./services/ipoScraper');
+
 // Middleware
 app.use(cors());
 app.use(express.json());
@@ -213,11 +221,13 @@ const parseDate = (dateString) => dateString ? new Date(dateString).toISOString(
 
 // CREATE: Add a new manual IPO record
 app.post('/api/ipos', async (req, res) => {
-  const { name, openDate, closeDate, price, lotSize, individualQty, sHniQty, bHniQty, allotmentDate, listingDate, ipoSize } = req.body;
+  const { name, ipoType, sourceUrl, openDate, closeDate, price, lotSize, individualQty, sHniQty, bHniQty, allotmentDate, listingDate, ipoSize } = req.body;
   try {
     const ipo = await prisma.ipo.create({
       data: { 
-        name, 
+        name,
+        ipoType: ipoType || null,
+        sourceUrl: sourceUrl || null,
         price: Number(price), 
         lotSize: Number(lotSize),
         individualQty: individualQty ? Number(individualQty) : null,
@@ -249,12 +259,14 @@ app.get('/api/ipos', async (req, res) => {
 // UPDATE: Modify an existing IPO record
 app.put('/api/ipos/:id', async (req, res) => {
   const { id } = req.params;
-  const { name, openDate, closeDate, price, lotSize, individualQty, sHniQty, bHniQty, allotmentDate, listingDate, ipoSize } = req.body;
+  const { name, ipoType, sourceUrl, openDate, closeDate, price, lotSize, individualQty, sHniQty, bHniQty, allotmentDate, listingDate, ipoSize } = req.body;
   try {
     const updatedIpo = await prisma.ipo.update({
       where: { id: Number(id) },
       data: { 
-        name, 
+        name,
+        ipoType: ipoType || null,
+        sourceUrl: sourceUrl || null,
         price: Number(price), 
         lotSize: Number(lotSize),
         individualQty: individualQty ? Number(individualQty) : null,
@@ -264,7 +276,7 @@ app.put('/api/ipos/:id', async (req, res) => {
         openDate: parseDate(openDate),
         closeDate: parseDate(closeDate),
         allotmentDate: parseDate(allotmentDate),
-        listingDate: parseDate(listingDate)
+        listingDate: parseDate(listingDate) 
       }
     });
     res.json(updatedIpo);
@@ -650,6 +662,34 @@ app.delete('/api/dev/reset-transactions', async (req, res) => {
     console.error(error);
     res.status(500).json({ error: 'Failed to reset transactional data.' });
   }
+});
+
+// --- SCRAPER STATUS, LOGS & MANUAL TRIGGER ROUTES ---
+
+app.get('/api/scraper-status', (req, res) => {
+  res.json(getScraperStatus());
+});
+
+app.get('/api/scraper-logs', (req, res) => {
+  res.json({ logs: getErrorLogs() });
+});
+
+app.post('/api/scraper-clear-error', (req, res) => {
+  clearErrorStatus();
+  res.json({ message: 'Error status cleared.' });
+});
+
+app.post('/api/scraper-run', async (req, res) => {
+  const result = await syncIposFromWeb(prisma);
+  res.json(result);
+});
+
+// Schedule automatic IPO sync once daily at 09:30 AM IST
+cron.schedule('30 9 * * *', async () => {
+  console.log('[CRON] Running daily IPO sync...');
+  await syncIposFromWeb(prisma);
+}, {
+  timezone: 'Asia/Kolkata'
 });
 
 // Start the Server

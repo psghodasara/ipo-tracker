@@ -47,17 +47,19 @@ model DpAccountDetail {
 model Ipo {
   id            Int           @id @default(autoincrement())
   name          String
+  ipoType       String?       // Mainboard, NSE SME, BSE SME
+  sourceUrl     String?       // Link to ipopremium.in detail page
   openDate      DateTime?
   closeDate     DateTime?
-  price         Float         // Replaces lowerPrice and upperPrice
-  lotSize       Int           
+  price         Float         // Upper cut-off price
+  lotSize       Int
   individualQty Int?
   sHniQty       Int?
   bHniQty       Int?
   allotmentDate DateTime?
   listingDate   DateTime?
   ipoSize       String?
-  applications  Application[] 
+  applications  Application[]
 }
 
 model Application {

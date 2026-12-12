@@ -1,4 +1,8 @@
 node_modules/
 prisma/dev.db
 prisma/dev.db-journal
-.env
+.envtest-scraper.js
+scrape-ipo.js
+prisma/*.bak
+logs/
+ipo-tracker.tar.gz
