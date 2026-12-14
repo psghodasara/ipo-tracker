@@ -16,6 +16,15 @@ const MONTHS = {
   jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11
 };
 
+// Auto-detect system Chromium on VM/Linux servers; fall back to Puppeteer's bundled Chrome locally
+function resolveChromeExecutable() {
+  if (process.env.PUPPETEER_EXECUTABLE_PATH && fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)) {
+    return process.env.PUPPETEER_EXECUTABLE_PATH;
+  }
+  const candidates = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function ensureLogFiles() {
   if (!fs.existsSync(LOG_DIR)) {
     fs.mkdirSync(LOG_DIR, { recursive: true });
@@ -118,7 +127,7 @@ function parseIntClean(text) {
 
 function cleanIpoName(rawName) {
   return rawName
-    .replace(/\((MAINBOARD|NSE\s*SME|BSE\s*SME)\)/gi, '')
+    .replace(/\((MAINBOARD\vert{}NSE\s*SME\vert{}BSE\s*SME)\)/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -199,7 +208,7 @@ async function scrapeDetailPage(page, candidate) {
   let bHniQty = null;
 
   $('table').each((_, table) => {
-    const headers = $(table).find('th').map((__, th) => $(th).text().trim().toUpperCase()).get();
+    const headers = $(table).find('th').map((__, th) =>$(th).text().trim().toUpperCase()).get();
     if (headers.includes('CATEGORY') && headers.includes('SHARES')) {
       const sharesIdx = headers.indexOf('SHARES');
       $(table).find('tbody tr').each((__, row) => {
@@ -247,9 +256,11 @@ async function syncIposFromWeb(prisma) {
   let hadItemError = false;
 
   try {
+    const executablePath = resolveChromeExecutable();
     browser = await puppeteer.launch({
       headless: 'new',
-      args: ['--no-sandbox', '--disable-setuid-sandbox']
+      ...(executablePath ? { executablePath } : {}),
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
     });
 
     const page = await browser.newPage();
@@ -353,13 +364,3 @@ async function syncIposFromWeb(prisma) {
     return { status: 'error', error: fatalErr.message };
   } finally {
     if (browser) await browser.close();
-    isRunning = false;
-  }
-}
-
-module.exports = {
-  syncIposFromWeb,
-  getScraperStatus,
-  getErrorLogs,
-  clearErrorStatus
-};
