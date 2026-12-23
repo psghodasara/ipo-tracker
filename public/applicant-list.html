@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IPO Tracker</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <header>
+        <h1>IPO Tracker</h1>
+    </header>
+    
+    <div class="nav-links">
+        <a href="/">Dashboard</a>
+        <a href="/add-applicant.html">Add Applicant</a>
+        <a href="/applicant-list.html">Manage Applicants</a>
+    </div>
+
+    <div class="container">
+        
+        <!-- Edit Applicant Form (Hidden by Default) -->
+        <div class="card hidden" id="editApplicantCard">
+            <h2>Edit Applicant Profile</h2>
+            <form id="editApplicantForm" onsubmit="updateApplicant(event)">
+                <input type="hidden" id="editId">
+                <div class="form-group">
+                    <label>Applicant Name (Must be Unique)</label>
+                    <input type="text" id="editName" required>
+                </div>
+                
+                <div class="data-row">
+                    <div class="form-group">
+                        <label>Aadhaar Number</label>
+                        <input type="text" id="editAadhaarNo">
+                    </div>
+                    <div class="form-group">
+                        <label>PAN Number</label>
+                        <input type="text" id="editPanNo" style="text-transform: uppercase;">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Mobile Number</label>
+                    <input type="tel" id="editMobileNo">
+                </div>
+
+                <div class="form-group">
+                    <label>Address Details</label>
+                    <textarea id="editAddress" rows="3"></textarea>
+                </div>
+
+                <button type="submit">Update Profile</button>
+                <button type="button" class="btn-cancel" onclick="cancelEdit()">Cancel</button>
+            </form>
+        </div>
+
+        <!-- Master List Display -->
+        <div class="card" id="listCard">
+            <h2>Saved Applicants Database</h2>
+            <div style="overflow-x: auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>PAN No</th>
+                            <th>Aadhaar No</th>
+                            <th>Mobile</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="applicantTableBody">
+                        <tr><td colspan="5" style="text-align: center;">Loading applicants...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let globalApplicants = [];
+
+        async function fetchApplicants() {
+            try {
+                const response = await fetch('/api/applicant-master');
+                globalApplicants = await response.json();
+                
+                const tableBody = document.getElementById('applicantTableBody');
+                tableBody.innerHTML = '';
+                
+                if (globalApplicants.length === 0) {
+                    tableBody.innerHTML = '<tr><td colspan="5" style="text-align: center;">No applicants found.</td></tr>';
+                    return;
+                }
+
+                globalApplicants.forEach(app => {
+                    tableBody.innerHTML += `
+                        <tr>
+                            <td><strong>${app.name}</strong></td>
+                            <td>${app.panNo || '-'}</td>
+                            <td>${app.aadhaarNo || '-'}</td>
+                            <td>${app.mobileNo || '-'}</td>
+                            <td>
+                                <button class="btn-edit" onclick="openEditForm(${app.id})">Edit</button>
+                            </td>
+                        </tr>
+                    `;
+                });
+            } catch (error) {
+                console.error('Error fetching applicants:', error);
+            }
+        }
+
+        function openEditForm(id) {
+            const applicant = globalApplicants.find(a => a.id === id);
+            if (!applicant) return;
+
+            // Populate form fields
+            document.getElementById('editId').value = applicant.id;
+            document.getElementById('editName').value = applicant.name;
+            document.getElementById('editAadhaarNo').value = applicant.aadhaarNo || '';
+            document.getElementById('editPanNo').value = applicant.panNo || '';
+            document.getElementById('editMobileNo').value = applicant.mobileNo || '';
+            document.getElementById('editAddress').value = applicant.address || '';
+
+            // Toggle visibility
+            document.getElementById('listCard').classList.add('hidden');
+            document.getElementById('editApplicantCard').classList.remove('hidden');
+            window.scrollTo(0, 0);
+        }
+
+        function cancelEdit() {
+            document.getElementById('editApplicantForm').reset();
+            document.getElementById('editApplicantCard').classList.add('hidden');
+            document.getElementById('listCard').classList.remove('hidden');
+        }
+
+        async function updateApplicant(e) {
+            e.preventDefault();
+            
+            const id = document.getElementById('editId').value;
+            const payload = {
+                name: document.getElementById('editName').value.trim(),
+                aadhaarNo: document.getElementById('editAadhaarNo').value.trim(),
+                panNo: document.getElementById('editPanNo').value.trim().toUpperCase(),
+                mobileNo: document.getElementById('editMobileNo').value.trim(),
+                address: document.getElementById('editAddress').value.trim()
+            };
+
+            try {
+                const response = await fetch(`/api/applicant-master/${id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    alert('Applicant updated successfully!');
+                    cancelEdit();
+                    fetchApplicants(); 
+                } else {
+                    alert(data.error || 'Failed to update applicant.');
+                }
+            } catch (error) {
+                alert('Network error while updating applicant.');
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', fetchApplicants);
+    </script>
+</body>
+</html>

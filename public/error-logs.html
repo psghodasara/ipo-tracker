@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Scraper Error Logs - IPO Tracker</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <header>
+        <h1>IPO Tracker</h1>
+    </header>
+    <div class="nav-links">
+        <a href="/">Dashboard</a>
+        <a href="/apply-ipo.html">Apply IPO</a>
+        <a href="/manage-ipos.html">IPO Master</a>
+    </div>
+
+    <div class="container">
+        <div class="card" style="border-top: 5px solid #dc3545;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                <h2 style="margin: 0; border: none; color: #dc3545;">Scraper Error Log</h2>
+                <div style="display: flex; gap: 0.5rem;">
+                    <button class="btn-primary" style="padding: 0.4rem 0.8rem; font-size: 0.85rem;" onclick="retrySync()">Retry Sync Now</button>
+                    <button class="btn-secondary" style="padding: 0.4rem 0.8rem; font-size: 0.85rem;" onclick="clearAlert()">Clear Alert</button>
+                </div>
+            </div>
+            <div id="statusSummary" style="font-size: 0.85rem; color: #555; margin-bottom: 0.8rem;"></div>
+            <pre id="logOutput" style="background: #1e1e1e; color: #f8d7da; padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 0.82rem; max-height: 450px; white-space: pre-wrap;">Loading logs...</pre>
+        </div>
+    </div>
+
+    <script>
+        async function loadLogs() {
+            const [statusRes, logRes] = await Promise.all([
+                fetch('/api/scraper-status'),
+                fetch('/api/scraper-logs')
+            ]);
+            const status = await statusRes.json();
+            const { logs } = await logRes.json();
+
+            document.getElementById('statusSummary').textContent =
+                `Last Run: ${status.lastRun ? new Date(status.lastRun).toLocaleString('en-IN') : 'Never'} | ` +
+                `Status: ${status.hasError ? 'Error Active' : (status.lastSummary || 'OK')}`;
+
+            document.getElementById('logOutput').textContent = logs.trim() || 'No errors logged yet.';
+        }
+
+        async function clearAlert() {
+            await fetch('/api/scraper-clear-error', { method: 'POST' });
+            loadLogs();
+        }
+
+        async function retrySync() {
+            document.getElementById('statusSummary').textContent = 'Running scraper sync... please wait ~15 seconds...';
+            const res = await fetch('/api/scraper-run', { method: 'POST' });
+            const data = await res.json();
+            alert(data.summary || data.error || data.status);
+            loadLogs();
+        }
+
+        document.addEventListener('DOMContentLoaded', loadLogs);
+    </script>
+</body>
+</html>

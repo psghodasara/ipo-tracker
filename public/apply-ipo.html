@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Apply for IPO - IPO Tracker</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <header>
+        <h1>IPO Tracker</h1>
+    </header>
+    
+    <div class="nav-links">
+        <a href="/">Dashboard</a>
+        <a href="/apply-ipo.html">Apply IPO</a>
+        <a href="/add-applicant.html">Applicants</a>
+        <a href="/manage-accounts.html">Accounts</a>
+        <a href="/manage-ipos.html">IPO Master</a>
+    </div>
+
+    <div class="container">
+        <div id="statusMessage" class="message"></div>
+
+        <div class="card">
+            <h2>New IPO Application</h2>
+            <form id="applicationForm" onsubmit="submitApplication(event)">
+                
+                <div class="form-group">
+                    <label>Search & Select IPO</label>
+                    <input type="text" id="ipoSearchInput" placeholder="Type any part of IPO name or SME/Mainboard..."
+                        oninput="filterIpoDropdown()" style="margin-bottom: 0.45rem;">
+                    <select id="ipoId" required onchange="calculateLots()">
+                        <option value="">Loading IPOs...</option>
+                    </select>
+                    <small id="ipoFilterHint" style="color: #666; display: block; margin-top: 0.25rem;">Showing 10 most recent IPOs</small>
+                </div>
+
+                <div class="form-group">
+                    <label>Select Applicant Profile</label>
+                    <select id="applicantId" required onchange="handleApplicantChange()">
+                        <option value="">Loading Applicants...</option>
+                    </select>
+                </div>
+
+                <div class="data-row">
+                    <div class="form-group">
+                        <label>Bank Account (Blocks Funds)</label>
+                        <select id="bankAccountId" required>
+                            <option value="">Select Applicant First</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>DP Account (Demat)</label>
+                        <select id="dpAccountId" required>
+                            <option value="">Select Applicant First</option>
+                        </select>
+                    </div>
+                </div>
+
+                <h3 style="font-size: 1rem; border-bottom: 1px solid #eee; padding-bottom: 0.3rem; margin-top: 1.5rem;">Bidding Details</h3>
+                
+                <div class="form-group" style="margin-bottom: 1.5rem;">
+                    <label>Application Category</label>
+                    <div style="display: flex; gap: 1rem; align-items: center; margin-top: 0.5rem; flex-wrap: wrap;">
+                        <label style="display: flex; align-items: center; gap: 0.3rem; font-weight: normal;">
+                            <input type="radio" name="appType" value="Retail" checked onchange="calculateLots()"> Retail (< 2L)
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 0.3rem; font-weight: normal;">
+                            <input type="radio" name="appType" value="sHNI" onchange="calculateLots()"> sHNI (> 2L)
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 0.3rem; font-weight: normal;">
+                            <input type="radio" name="appType" value="bHNI" onchange="calculateLots()"> bHNI (> 10L)
+                        </label>
+                    </div>
+                </div>
+
+                <div class="data-row">
+                    <div class="form-group">
+                        <label>Total Shares (Calculated)</label>
+                        <input type="number" id="appliedQty" readonly style="background-color: #e9ecef;">
+                    </div>
+                    <div class="form-group">
+                        <label>Issue Rate (₹)</label>
+                        <input type="number" id="rate" readonly style="background-color: #e9ecef;">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Total Amount to Block (₹)</label>
+                    <input type="number" id="totalAppliedAmount" readonly style="background-color: #e9ecef; font-weight: bold; color: #d32f2f;">
+                </div>
+
+                <button type="submit" class="btn-primary" style="margin-top: 1rem;">Submit Application & Block Funds</button>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        let globalIpos = [];
+        let globalBanks = [];
+        let globalDps = [];
+
+        function getSortedIpos(list) {
+            return [...list].sort((a, b) => {
+                const dateA = a.openDate ? new Date(a.openDate).getTime() : 0;
+                const dateB = b.openDate ? new Date(b.openDate).getTime() : 0;
+                if (dateB !== dateA) return dateB - dateA;
+                return b.id - a.id;
+            });
+        }
+
+        function filterIpoDropdown() {
+            const query = (document.getElementById('ipoSearchInput').value || '').trim().toLowerCase();
+            const ipoSelect = document.getElementById('ipoId');
+            const hint = document.getElementById('ipoFilterHint');
+            const previouslySelected = ipoSelect.value;
+
+            const sorted = getSortedIpos(globalIpos);
+            let matches;
+
+            if (!query) {
+                matches = sorted.slice(0, 10);
+                hint.textContent = `Showing ${matches.length} most recent IPOs (type above to search all ${sorted.length})`;
+            } else {
+                matches = sorted.filter(ipo =>
+                    ipo.name.toLowerCase().includes(query) ||
+                    (ipo.ipoType && ipo.ipoType.toLowerCase().includes(query))
+                );
+                hint.textContent = `Found ${matches.length} matching IPO(s)`;
+            }
+
+            ipoSelect.innerHTML = '<option value="">Select an IPO...</option>';
+            matches.forEach(ipo => {
+                const typeTag = ipo.ipoType ? ` [${ipo.ipoType}]` : '';
+                const selected = String(ipo.id) === String(previouslySelected) ? 'selected' : '';
+                ipoSelect.innerHTML += `<option value="${ipo.id}" ${selected}>${ipo.name}${typeTag} (Lot: ${ipo.lotSize}, ₹${ipo.price})</option>`;
+            });
+
+            // Auto-select if search narrows down to exactly 1 IPO
+            if (query && matches.length === 1) {
+                ipoSelect.value = matches[0].id;
+            }
+
+            calculateLots();
+        }
+
+        async function initPage() {
+            const [ipoRes, appRes, bankRes, dpRes] = await Promise.all([
+                fetch('/api/ipos'),
+                fetch('/api/applicant-master'),
+                fetch('/api/bank-accounts'),
+                fetch('/api/dp-accounts')
+            ]);
+
+            globalIpos = await ipoRes.json();
+            const applicants = await appRes.json();
+            globalBanks = await bankRes.json();
+            globalDps = await dpRes.json();
+
+            // Populate filtered IPO Dropdown (recent 10 by default)
+            filterIpoDropdown();
+
+            // Populate Applicant Dropdown
+            const appSelect = document.getElementById('applicantId');
+            appSelect.innerHTML = '<option value="">Select an Applicant...</option>';
+            applicants.forEach(app => {
+                appSelect.innerHTML += `<option value="${app.id}">${app.name}</option>`;
+            });
+        }
+
+        // Auto-populate default bank and DP accounts when applicant changes
+        function handleApplicantChange() {
+            const applicantId = parseInt(document.getElementById('applicantId').value);
+            const bankSelect = document.getElementById('bankAccountId');
+            const dpSelect = document.getElementById('dpAccountId');
+
+            bankSelect.innerHTML = '<option value="">Select Bank Account...</option>';
+            dpSelect.innerHTML = '<option value="">Select DP Account...</option>';
+
+            if (!applicantId) return;
+
+            const userBanks = globalBanks.filter(b => b.applicantId === applicantId);
+            const userDps = globalDps.filter(d => d.applicantId === applicantId);
+
+            userBanks.forEach(b => {
+                const isSelected = b.isDefault ? 'selected' : '';
+                bankSelect.innerHTML += `<option value="${b.id}" ${isSelected}>${b.bankName} - ${b.accountNo}</option>`;
+            });
+
+            userDps.forEach(d => {
+                const isSelected = d.isDefault ? 'selected' : '';
+                dpSelect.innerHTML += `<option value="${d.id}" ${isSelected}>${d.dpName} - ${d.dpId}</option>`;
+            });
+        }
+
+        // Dynamic Shares & Amount Engine (prefers scraped category quantities, falls back to lot math)
+        function calculateLots() {
+            const ipoId = parseInt(document.getElementById('ipoId').value);
+            const appType = document.querySelector('input[name="appType"]:checked').value;
+            
+            if (!ipoId) {
+                document.getElementById('appliedQty').value = '';
+                document.getElementById('rate').value = '';
+                document.getElementById('totalAppliedAmount').value = '';
+                return;
+            }
+
+            const ipo = globalIpos.find(i => i.id === ipoId);
+            if (!ipo) return;
+
+            document.getElementById('rate').value = ipo.price;
+
+            let totalShares = 0;
+            const costPerLot = ipo.lotSize * ipo.price;
+
+            if (appType === 'Retail') {
+                totalShares = ipo.individualQty && ipo.individualQty > 0 ? ipo.individualQty : ipo.lotSize;
+            } else if (appType === 'sHNI') {
+                totalShares = ipo.sHniQty && ipo.sHniQty > 0
+                    ? ipo.sHniQty
+                    : Math.ceil(200001 / costPerLot) * ipo.lotSize;
+            } else if (appType === 'bHNI') {
+                totalShares = ipo.bHniQty && ipo.bHniQty > 0
+                    ? ipo.bHniQty
+                    : Math.ceil(1000001 / costPerLot) * ipo.lotSize;
+            }
+
+            const totalAmount = Number((totalShares * ipo.price).toFixed(2));
+
+            document.getElementById('appliedQty').value = totalShares;
+            document.getElementById('totalAppliedAmount').value = totalAmount;
+        }
+
+        async function submitApplication(e) {
+            e.preventDefault();
+            const statusMsg = document.getElementById('statusMessage');
+            statusMsg.style.display = 'none';
+
+            const payload = {
+                ipoId: document.getElementById('ipoId').value,
+                applicantId: document.getElementById('applicantId').value,
+                bankAccountId: document.getElementById('bankAccountId').value,
+                dpAccountId: document.getElementById('dpAccountId').value,
+                applicationType: document.querySelector('input[name="appType"]:checked').value,
+                appliedQty: document.getElementById('appliedQty').value,
+                rate: document.getElementById('rate').value,
+                totalAppliedAmount: document.getElementById('totalAppliedAmount').value
+            };
+
+            try {
+                const response = await fetch('/api/applications', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (response.ok) {
+                    statusMsg.textContent = 'Application submitted and funds successfully blocked!';
+                    statusMsg.className = 'message msg-success';
+                    statusMsg.style.display = 'block';
+                    document.getElementById('applicationForm').reset();
+                    filterIpoDropdown();
+                    handleApplicantChange();
+                } else {
+                    const data = await response.json();
+                    statusMsg.textContent = data.error || 'Failed to submit application.';
+                    statusMsg.className = 'message msg-error';
+                    statusMsg.style.display = 'block';
+                }
+            } catch (error) {
+                statusMsg.textContent = 'Network error.';
+                statusMsg.className = 'message msg-error';
+                statusMsg.style.display = 'block';
+            }
+            window.scrollTo(0, 0);
+        }
+
+        document.addEventListener('DOMContentLoaded', initPage);
+    </script>
+</body>
+</html>

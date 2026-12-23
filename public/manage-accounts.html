@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Manage Accounts - IPO Tracker</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <header>
+        <h1>IPO Tracker</h1>
+    </header>
+    
+    <div class="nav-links">
+        <a href="/">Dashboard</a>
+        <a href="/add-applicant.html">Add Applicant</a>
+        <a href="/applicant-list.html">Manage Applicants</a>
+        <a href="/manage-accounts.html">Linked Accounts</a>
+    </div>
+
+    <div class="container">
+        
+        <!-- Status Messages -->
+        <div id="statusMessage" class="message"></div>
+
+        <!-- Add / Edit Account Card -->
+        <div class="card" id="formCard">
+            <h2 id="formTitle">Add Linked Account</h2>
+            <form id="accountForm" onsubmit="submitAccount(event)">
+                <input type="hidden" id="editAccountId">
+                <input type="hidden" id="editAccountType"> <!-- 'bank' or 'dp' -->
+
+                <div class="form-group">
+                    <label>Select Applicant Master</label>
+                    <select id="applicantId" required>
+                        <option value="">Loading applicants...</option>
+                    </select>
+                </div>
+                
+                <div class="form-group" id="accountTypeSelector" style="margin-bottom: 1.5rem;">
+                    <label>Account Type</label>
+                    <div style="display: flex; gap: 1rem; align-items: center; margin-top: 0.5rem;">
+                        <label style="display: flex; align-items: center; gap: 0.3rem; font-weight: normal;">
+                            <input type="radio" name="accountType" value="bank" checked onchange="toggleAccountFields()"> Bank Account
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 0.3rem; font-weight: normal;">
+                            <input type="radio" name="accountType" value="dp" onchange="toggleAccountFields()"> DP Account
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Dynamic Bank Fields -->
+                <div id="bankFields">
+                    <div class="form-group">
+                        <label>Bank Name</label>
+                        <input type="text" id="bankName" placeholder="e.g. HDFC Bank">
+                    </div>
+                    <div class="form-group">
+                        <label>Account Number</label>
+                        <input type="text" id="accountNo" placeholder="Account Number">
+                    </div>
+                </div>
+
+                <!-- Dynamic DP Fields -->
+                <div id="dpFields" class="hidden">
+                    <div class="form-group">
+                        <label>DP Provider Name</label>
+                        <input type="text" id="dpName" placeholder="e.g. Zerodha / Upstox">
+                    </div>
+                    <div class="form-group">
+                        <label>DP ID</label>
+                        <input type="text" id="dpId" placeholder="16-digit Demat ID">
+                    </div>
+                </div>
+
+                <div class="form-group" style="margin-top: 1rem;">
+                    <label style="display: flex; align-items: center; gap: 0.5rem; font-weight: normal;">
+                        <input type="checkbox" id="isDefault"> Set as Default Account for this Applicant
+                    </label>
+                </div>
+
+                <button type="submit" class="btn-primary" id="saveBtn">Save Account</button>
+                <button type="button" class="btn-cancel hidden" id="cancelBtn" onclick="cancelEdit()">Cancel Edit</button>
+            </form>
+        </div>
+
+        <!-- Bank Accounts List -->
+        <div class="card" id="listBankCard">
+            <h2>Saved Bank Accounts</h2>
+            <div style="overflow-x: auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Applicant</th>
+                            <th>Bank Name</th>
+                            <th>Account No</th>
+                            <th>Default</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="bankTableBody">
+                        <tr><td colspan="5" style="text-align: center;">Loading...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- DP Accounts List -->
+        <div class="card" id="listDpCard">
+            <h2>Saved DP Accounts</h2>
+            <div style="overflow-x: auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Applicant</th>
+                            <th>DP Provider</th>
+                            <th>DP ID</th>
+                            <th>Default</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="dpTableBody">
+                        <tr><td colspan="5" style="text-align: center;">Loading...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let globalApplicants = [];
+        let globalBanks = [];
+        let globalDps = [];
+
+        async function initPage() {
+            await loadApplicants();
+            await fetchAccounts();
+        }
+
+        async function loadApplicants() {
+            const res = await fetch('/api/applicant-master');
+            globalApplicants = await res.json();
+            const select = document.getElementById('applicantId');
+            select.innerHTML = '<option value="">Select an applicant...</option>';
+            globalApplicants.forEach(app => {
+                select.innerHTML += `<option value="${app.id}">${app.name}</option>`;
+            });
+        }
+
+        async function fetchAccounts() {
+            try {
+                // Fetch Banks
+                const bankRes = await fetch('/api/bank-accounts');
+                globalBanks = await bankRes.json();
+                const bankBody = document.getElementById('bankTableBody');
+                bankBody.innerHTML = '';
+                if (globalBanks.length === 0) {
+                    bankBody.innerHTML = '<tr><td colspan="5" style="text-align: center;">No bank accounts found.</td></tr>';
+                } else {
+                    globalBanks.forEach(b => {
+                        const defaultBadge = b.isDefault ? '<span style="color: green; font-weight:bold;">Yes</span>' : '-';
+                        bankBody.innerHTML += `
+                            <tr>
+                                <td>${b.applicant.name}</td>
+                                <td>${b.bankName}</td>
+                                <td>${b.accountNo}</td>
+                                <td>${defaultBadge}</td>
+                                <td>
+                                    <button class="btn-edit" onclick="openEdit('bank', ${b.id})">Edit</button>
+                                    <button class="btn-edit" style="background:#dc3545; color:white;" onclick="deleteAccount('bank', ${b.id})">Del</button>
+                                </td>
+                            </tr>
+                        `;
+                    });
+                }
+
+                // Fetch DPs
+                const dpRes = await fetch('/api/dp-accounts');
+                globalDps = await dpRes.json();
+                const dpBody = document.getElementById('dpTableBody');
+                dpBody.innerHTML = '';
+                if (globalDps.length === 0) {
+                    dpBody.innerHTML = '<tr><td colspan="5" style="text-align: center;">No DP accounts found.</td></tr>';
+                } else {
+                    globalDps.forEach(d => {
+                        const defaultBadge = d.isDefault ? '<span style="color: green; font-weight:bold;">Yes</span>' : '-';
+                        dpBody.innerHTML += `
+                            <tr>
+                                <td>${d.applicant.name}</td>
+                                <td>${d.dpName}</td>
+                                <td>${d.dpId}</td>
+                                <td>${defaultBadge}</td>
+                                <td>
+                                    <button class="btn-edit" onclick="openEdit('dp', ${d.id})">Edit</button>
+                                    <button class="btn-edit" style="background:#dc3545; color:white;" onclick="deleteAccount('dp', ${d.id})">Del</button>
+                                </td>
+                            </tr>
+                        `;
+                    });
+                }
+            } catch (error) {
+                console.error("Error fetching accounts", error);
+            }
+        }
+
+        function toggleAccountFields() {
+            const type = document.querySelector('input[name="accountType"]:checked').value;
+            if (type === 'bank') {
+                document.getElementById('bankFields').classList.remove('hidden');
+                document.getElementById('dpFields').classList.add('hidden');
+            } else {
+                document.getElementById('dpFields').classList.remove('hidden');
+                document.getElementById('bankFields').classList.add('hidden');
+            }
+        }
+
+        function openEdit(type, id) {
+            document.getElementById('formTitle').textContent = type === 'bank' ? 'Edit Bank Account' : 'Edit DP Account';
+            document.getElementById('editAccountId').value = id;
+            document.getElementById('editAccountType').value = type;
+            document.getElementById('accountTypeSelector').classList.add('hidden');
+            document.getElementById('cancelBtn').classList.remove('hidden');
+            document.getElementById('saveBtn').textContent = 'Update Account';
+
+            if (type === 'bank') {
+                const account = globalBanks.find(b => b.id === id);
+                document.getElementById('applicantId').value = account.applicantId;
+                document.getElementById('bankName').value = account.bankName;
+                document.getElementById('accountNo').value = account.accountNo;
+                document.getElementById('isDefault').checked = account.isDefault;
+                document.querySelector('input[name="accountType"][value="bank"]').checked = true;
+            } else {
+                const account = globalDps.find(d => d.id === id);
+                document.getElementById('applicantId').value = account.applicantId;
+                document.getElementById('dpName').value = account.dpName;
+                document.getElementById('dpId').value = account.dpId;
+                document.getElementById('isDefault').checked = account.isDefault;
+                document.querySelector('input[name="accountType"][value="dp"]').checked = true;
+            }
+            
+            toggleAccountFields();
+            window.scrollTo(0, 0);
+        }
+
+        function cancelEdit() {
+            document.getElementById('accountForm').reset();
+            document.getElementById('formTitle').textContent = 'Add Linked Account';
+            document.getElementById('editAccountId').value = '';
+            document.getElementById('editAccountType').value = '';
+            document.getElementById('accountTypeSelector').classList.remove('hidden');
+            document.getElementById('cancelBtn').classList.add('hidden');
+            document.getElementById('saveBtn').textContent = 'Save Account';
+            document.querySelector('input[name="accountType"][value="bank"]').checked = true;
+            toggleAccountFields();
+        }
+
+        async function submitAccount(e) {
+            e.preventDefault();
+            const statusMsg = document.getElementById('statusMessage');
+            statusMsg.style.display = 'none';
+
+            const editId = document.getElementById('editAccountId').value;
+            const editType = document.getElementById('editAccountType').value;
+            const type = editId ? editType : document.querySelector('input[name="accountType"]:checked').value;
+            
+            const payload = {
+                applicantId: document.getElementById('applicantId').value,
+                isDefault: document.getElementById('isDefault').checked
+            };
+
+            let endpoint = '';
+            let method = editId ? 'PUT' : 'POST';
+
+            if (type === 'bank') {
+                payload.bankName = document.getElementById('bankName').value.trim();
+                payload.accountNo = document.getElementById('accountNo').value.trim();
+                endpoint = editId ? `/api/bank-accounts/${editId}` : '/api/bank-accounts';
+            } else {
+                payload.dpName = document.getElementById('dpName').value.trim();
+                payload.dpId = document.getElementById('dpId').value.trim();
+                endpoint = editId ? `/api/dp-accounts/${editId}` : '/api/dp-accounts';
+            }
+
+            try {
+                const response = await fetch(endpoint, {
+                    method: method,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (response.ok) {
+                    statusMsg.textContent = editId ? 'Account updated successfully!' : 'Account saved successfully!';
+                    statusMsg.className = 'message msg-success';
+                    statusMsg.style.display = 'block';
+                    cancelEdit();
+                    fetchAccounts();
+                } else {
+                    const data = await response.json();
+                    statusMsg.textContent = data.error || 'Failed to save account.';
+                    statusMsg.className = 'message msg-error';
+                    statusMsg.style.display = 'block';
+                }
+            } catch (error) {
+                statusMsg.textContent = 'Network error.';
+                statusMsg.className = 'message msg-error';
+                statusMsg.style.display = 'block';
+            }
+            window.scrollTo(0, 0);
+        }
+
+        async function deleteAccount(type, id) {
+            if (!confirm('Are you sure you want to delete this account?')) return;
+            
+            const endpoint = type === 'bank' ? `/api/bank-accounts/${id}` : `/api/dp-accounts/${id}`;
+            const statusMsg = document.getElementById('statusMessage');
+            
+            try {
+                const response = await fetch(endpoint, { method: 'DELETE' });
+                if (response.ok) {
+                    fetchAccounts();
+                } else {
+                    const data = await response.json();
+                    statusMsg.textContent = data.error || 'Failed to delete.';
+                    statusMsg.className = 'message msg-error';
+                    statusMsg.style.display = 'block';
+                    window.scrollTo(0, 0);
+                }
+            } catch (error) {
+                alert('Network error while deleting.');
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', initPage);
+    </script>
+</body>
+</html>

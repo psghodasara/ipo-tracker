@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Update Status - IPO Tracker</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <header>
+        <h1>IPO Tracker</h1>
+    </header>
+    
+    <div class="nav-links">
+        <a href="/">Dashboard</a>
+        <a href="/archive.html">Archive</a>
+        <a href="/apply-ipo.html">Apply IPO</a>
+    </div>
+
+    <div class="container">
+        <div id="statusMessage" class="message"></div>
+
+        <div class="card" id="formCard">
+            <h2 id="pageTitle">Loading Application...</h2>
+            
+            <!-- Universal Read-Only Summary -->
+            <div style="background-color: #f8f9fa; padding: 1rem; border-radius: 6px; margin-bottom: 1.5rem; border-left: 4px solid #007bff;" id="summaryBox">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                    <div>
+                        <h3 style="margin-top: 0; font-size: 1.1rem; color: #333;" id="summaryApplicantName">-</h3>
+                        <p style="margin: 0.2rem 0; font-size: 0.9rem;" id="summaryIpoName">-</p>
+                    </div>
+                    <span id="summaryStatusBadge" style="background: #ffc107; padding: 0.2rem 0.5rem; border-radius: 4px; font-size: 0.75rem; font-weight: bold; text-transform: uppercase;">-</span>
+                </div>
+                <div style="display: flex; justify-content: space-between; margin-top: 0.8rem; font-size: 0.9rem; color: #495057;" id="summaryDetailsRow">
+                    <!-- Dynamic Summary Stats go here -->
+                </div>
+            </div>
+
+            <!-- ========================================== -->
+            <!-- SECTION 1: ALLOTMENT PHASE FORM            -->
+            <!-- ========================================== -->
+            <form id="allotmentForm" style="display: none;" onsubmit="submitAllotment(event)">
+                <input type="hidden" id="appId_allotment">
+                <div class="data-row">
+                    <div class="form-group">
+                        <label>Allotted Qty</label>
+                        <input type="number" id="allottedQty" required oninput="calculateAllotmentTotal()" min="0">
+                    </div>
+                    <div class="form-group">
+                        <label>Allotted Rate (₹)</label>
+                        <input type="number" id="allottedRate" required oninput="calculateAllotmentTotal()" step="0.01" min="0">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Total Allotted Amount (₹)</label>
+                    <input type="number" id="totalAllottedAmount" readonly style="background-color: #e9ecef; font-weight: bold; color: #28a745;">
+                </div>
+                
+                <div style="font-size: 0.85rem; color: #666; margin-top: -0.5rem; margin-bottom: 1rem;" id="refundPreview">
+                    Refund Amount: ₹0 (Will be unblocked)
+                </div>
+
+                <div style="display: flex; gap: 1rem; margin-top: 1.5rem;">
+                    <button type="submit" class="btn-primary" style="flex: 2;">Save Allotment</button>
+                    <button type="button" class="btn-cancel" style="flex: 1; background-color: #dc3545; color: white;" onclick="setZeroAllotment()">Zero Allotment</button>
+                </div>
+            </form>
+
+            <!-- ========================================== -->
+            <!-- SECTION 2: EXIT PHASE (SELL) FORM          -->
+            <!-- ========================================== -->
+            <form id="sellForm" style="display: none;" onsubmit="submitSale(event)">
+                <input type="hidden" id="appId_sell">
+                <input type="hidden" id="costBasisRate">
+                
+                <div class="data-row">
+                    <div class="form-group">
+                        <label>Sell Qty</label>
+                        <input type="number" id="soldQty" required oninput="calculateSaleTotal()" min="1">
+                    </div>
+                    <div class="form-group">
+                        <label>Sell Rate (₹)</label>
+                        <input type="number" id="soldRate" required oninput="calculateSaleTotal()" step="0.01" min="0">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Total Sale Amount (₹)</label>
+                    <input type="number" id="totalSaleAmount" readonly style="background-color: #e9ecef; font-weight: bold;">
+                </div>
+
+                <div style="font-size: 0.9rem; color: #333; margin-top: -0.5rem; margin-bottom: 1rem;" id="pnlPreview">
+                    Realized P&L on this trade: ₹0
+                </div>
+
+                <button type="submit" class="btn-primary" style="background-color: #28a745; border-color: #28a745;">Confirm Sale Transaction</button>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        let originalAppliedAmt = 0;
+        let remainingShares = 0;
+
+        async function initPage() {
+            const urlParams = new URLSearchParams(window.location.search);
+            const appId = urlParams.get('id');
+
+            if (!appId) return document.getElementById('pageTitle').textContent = 'No Application ID Provided';
+
+            try {
+                const response = await fetch(`/api/applications/${appId}`);
+                const app = await response.json();
+                
+                // Universal Summary Population
+                document.getElementById('summaryApplicantName').textContent = app.applicant.name;
+                document.getElementById('summaryIpoName').textContent = `${app.ipo.name} (${app.applicationType})`;
+                document.getElementById('summaryStatusBadge').textContent = app.status;
+
+                // Smart Form Routing based on Status
+                if (app.status === 'Applied') {
+                    setupAllotmentView(app);
+                } else if (app.status === 'Allotted' || app.status === 'Partially Allotted') {
+                    setupSellView(app);
+                } else {
+                    document.getElementById('formCard').innerHTML = '<div style="text-align:center;">This application is closed or archived.</div>';
+                }
+
+            } catch (error) {
+                document.getElementById('statusMessage').textContent = 'Error loading data.';
+            }
+        }
+
+        // --- ALLOTMENT PHASE LOGIC ---
+        function setupAllotmentView(app) {
+            document.getElementById('pageTitle').textContent = 'Update Allotment Status';
+            document.getElementById('summaryBox').style.borderLeftColor = '#007bff';
+            
+            originalAppliedAmt = app.totalAppliedAmount;
+            document.getElementById('summaryDetailsRow').innerHTML = `
+                <span><strong>Applied Qty:</strong> ${app.appliedQty}</span>
+                <span><strong>Blocked:</strong> <span style="color: #dc3545; font-weight: bold;">₹${originalAppliedAmt.toLocaleString('en-IN')}</span></span>
+            `;
+
+            document.getElementById('appId_allotment').value = app.id;
+            document.getElementById('allottedQty').value = app.appliedQty;
+            document.getElementById('allottedRate').value = app.rate;
+            calculateAllotmentTotal();
+            
+            document.getElementById('allotmentForm').style.display = 'block';
+        }
+
+        function calculateAllotmentTotal() {
+            const qty = Number(document.getElementById('allottedQty').value) || 0;
+            const rate = Number(document.getElementById('allottedRate').value) || 0;
+            
+            // Fix floating point precision to exactly 2 decimals
+            const total = Number((qty * rate).toFixed(2));
+            document.getElementById('totalAllottedAmount').value = total;
+            
+            const refund = Number((originalAppliedAmt - total).toFixed(2));
+            const refundText = document.getElementById('refundPreview');
+            if (refund > 0) {
+                refundText.innerHTML = `<strong>Refund Amount: ₹${refund.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong> (Will be unblocked)`;
+                refundText.style.color = '#dc3545';
+            } else {
+                refundText.textContent = 'Refund Amount: ₹0 (Full amount utilized)';
+                refundText.style.color = '#666';
+            }
+        }
+
+        function setZeroAllotment() {
+            document.getElementById('allottedQty').value = 0;
+            calculateAllotmentTotal();
+        }
+
+        async function submitAllotment(e) {
+            e.preventDefault();
+            const payload = {
+                applicationId: document.getElementById('appId_allotment').value,
+                allottedQty: document.getElementById('allottedQty').value,
+                allottedRate: document.getElementById('allottedRate').value
+            };
+            executeApiPost('/api/allotments', payload, 'Allotment saved! Funds unblocked.');
+        }
+
+
+        // --- EXIT PHASE (SELL) LOGIC ---
+        function setupSellView(app) {
+            document.getElementById('pageTitle').textContent = 'Sell Allotted Shares';
+            document.getElementById('summaryBox').style.borderLeftColor = '#28a745';
+            document.getElementById('summaryStatusBadge').style.background = '#d4edda';
+            document.getElementById('summaryStatusBadge').style.color = '#155724';
+
+            const totalSold = app.allotment.sales.reduce((sum, s) => sum + s.soldQty, 0);
+            remainingShares = app.allotment.allottedQty - totalSold;
+
+            document.getElementById('summaryDetailsRow').innerHTML = `
+                <span><strong>Allotted Rate:</strong> ₹${app.allotment.allottedRate}</span>
+                <span><strong>Available Shares:</strong> <span style="font-weight: bold; color: #28a745;">${remainingShares}</span></span>
+            `;
+
+            document.getElementById('appId_sell').value = app.id;
+            document.getElementById('costBasisRate').value = app.allotment.allottedRate;
+            document.getElementById('soldQty').max = remainingShares;
+            document.getElementById('soldQty').value = remainingShares;
+            
+            document.getElementById('sellForm').style.display = 'block';
+        }
+
+        function calculateSaleTotal() {
+            const qty = Number(document.getElementById('soldQty').value) || 0;
+            const rate = Number(document.getElementById('soldRate').value) || 0;
+            const allottedRate = Number(document.getElementById('costBasisRate').value);
+            
+            // Fix floating point precision to exactly 2 decimals
+            const totalSale = Number((qty * rate).toFixed(2));
+            document.getElementById('totalSaleAmount').value = totalSale;
+            
+            // Calculate P&L and ensure clean decimal formatting
+            const realizedPnl = Number((totalSale - (qty * allottedRate)).toFixed(2));
+            const pnlText = document.getElementById('pnlPreview');
+            
+            if (realizedPnl >= 0) {
+                pnlText.innerHTML = `<strong>Realized Profit:</strong> <span style="color: #28a745;">+₹${realizedPnl.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>`;
+            } else {
+                pnlText.innerHTML = `<strong>Realized Loss:</strong> <span style="color: #dc3545;">-₹${Math.abs(realizedPnl).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>`;
+            }
+        }
+
+        async function submitSale(e) {
+            e.preventDefault();
+            const payload = {
+                applicationId: document.getElementById('appId_sell').value,
+                soldQty: document.getElementById('soldQty').value,
+                soldRate: document.getElementById('soldRate').value,
+                totalSaleAmount: document.getElementById('totalSaleAmount').value
+            };
+            executeApiPost('/api/sales', payload, 'Sale recorded successfully!');
+        }
+
+        // --- SHARED API EXECUTOR ---
+        async function executeApiPost(endpoint, payload, successMsg) {
+            const statusMsg = document.getElementById('statusMessage');
+            try {
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (response.ok) {
+                    alert(successMsg);
+                    window.location.href = '/'; 
+                } else {
+                    const data = await response.json();
+                    statusMsg.textContent = data.error;
+                    statusMsg.className = 'message msg-error';
+                    statusMsg.style.display = 'block';
+                }
+            } catch (error) {
+                statusMsg.textContent = 'Network error.';
+                statusMsg.className = 'message msg-error';
+                statusMsg.style.display = 'block';
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', initPage);
+    </script>
+</body>
+</html>
