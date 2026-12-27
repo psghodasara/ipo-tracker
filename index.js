@@ -2,35 +2,56 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const { PrismaClient } = require('@prisma/client');
+const path = require('path');
+const cron = require('node-cron');
+const { syncIposFromWeb, getScraperStatus, getErrorLogs, clearErrorStatus } = require('./services/chittorgarhScraper');
 
 const app = express();
-app.use(express.static('public'));
 const prisma = new PrismaClient();
 const PORT = process.env.PORT || 3000;
-
-const path = require('path');
-
-const cron = require('node-cron');
-const {
-  syncIposFromWeb,
-  getScraperStatus,
-  getErrorLogs,
-  clearErrorStatus
-} = require('./services/ipoScraper');
 
 // Middleware
 app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Health Check Route
-app.get('/', (req, res) => {
+// --- HELPERS ---
+
+const parseDate = (dateString) => dateString ? new Date(dateString).toISOString() : null;
+
+// Auto-compute Indian Financial Year (April 1 - March 31) -> e.g. "2026-27"
+function getFinancialYear(dateInput) {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  const year = d.getFullYear();
+  const month = d.getMonth(); // 0 = Jan, 3 = April
+  return month >= 3
+    ? `${year}-${String(year + 1).slice(-2)}`
+    : `${year - 1}-${String(year).slice(-2)}`;
+}
+
+// Adjust Bank or DP cash balance atomically inside a Prisma transaction
+async function adjustAccountBalance(tx, accountType, accountId, delta) {
+  if (!accountType || !accountId || !delta) return;
+  if (accountType === 'BANK') {
+    await tx.bankAccountDetail.update({
+      where: { id: Number(accountId) },
+      data: { balance: { increment: Number(delta) } }
+    });
+  } else if (accountType === 'DP') {
+    await tx.dpAccountDetail.update({
+      where: { id: Number(accountId) },
+      data: { balance: { increment: Number(delta) } }
+    });
+  }
+}
+
+// Health Check Route (Note: express.static serves public/index.html for '/')
+app.get('/api/health', (req, res) => {
   res.json({ message: 'IPO Tracker Backend is running perfectly.' });
 });
 
 // --- APPLICANT MASTER API ---
 
-// 1. Fetch all Applicant Master records
 app.get('/api/applicant-master', async (req, res) => {
   try {
     const applicants = await prisma.applicantMaster.findMany();
@@ -40,26 +61,21 @@ app.get('/api/applicant-master', async (req, res) => {
   }
 });
 
-// 2. Create a new Applicant Master record
 app.post('/api/applicant-master', async (req, res) => {
   const { name, aadhaarNo, panNo, mobileNo, address } = req.body;
-  
   try {
     const applicant = await prisma.applicantMaster.create({
       data: { name, aadhaarNo, panNo, mobileNo, address }
     });
     res.status(201).json({ message: 'Applicant created successfully.', data: applicant });
   } catch (error) {
-    // Captures unique constraint errors (e.g., if Applicant Name already exists)
     res.status(400).json({ error: 'Failed to save. Applicant Name must be unique.' });
   }
 });
 
-// 3. Update an existing Applicant Master record
 app.put('/api/applicant-master/:id', async (req, res) => {
   const { id } = req.params;
   const { name, aadhaarNo, panNo, mobileNo, address } = req.body;
-  
   try {
     const updatedApplicant = await prisma.applicantMaster.update({
       where: { id: Number(id) },
@@ -72,11 +88,11 @@ app.put('/api/applicant-master/:id', async (req, res) => {
 });
 
 // --- BANK ACCOUNT ROUTES ---
-// READ: Fetch all bank accounts (includes linked Applicant Name)
+
 app.get('/api/bank-accounts', async (req, res) => {
   try {
-    const banks = await prisma.bankAccountDetail.findMany({ 
-      include: { applicant: true } 
+    const banks = await prisma.bankAccountDetail.findMany({
+      include: { applicant: true }
     });
     res.json(banks);
   } catch (error) {
@@ -84,20 +100,16 @@ app.get('/api/bank-accounts', async (req, res) => {
   }
 });
 
-// UPDATE: Modify an existing bank account
 app.put('/api/bank-accounts/:id', async (req, res) => {
   const { id } = req.params;
   const { bankName, accountNo, isDefault, applicantId } = req.body;
-  
   try {
-    // Enforce the "Only One Default" rule during updates
     if (isDefault) {
       await prisma.bankAccountDetail.updateMany({
         where: { applicantId: Number(applicantId) },
         data: { isDefault: false }
       });
     }
-    
     const updatedBank = await prisma.bankAccountDetail.update({
       where: { id: Number(id) },
       data: { bankName, accountNo, isDefault }
@@ -112,7 +124,6 @@ app.post('/api/bank-accounts', async (req, res) => {
   const { applicantId, bankName, accountNo, isDefault } = req.body;
   try {
     if (isDefault) {
-      // Remove default status from all other bank accounts for this applicant
       await prisma.bankAccountDetail.updateMany({
         where: { applicantId: Number(applicantId) },
         data: { isDefault: false }
@@ -137,11 +148,11 @@ app.delete('/api/bank-accounts/:id', async (req, res) => {
 });
 
 // --- DP ACCOUNT ROUTES ---
-// READ: Fetch all DP accounts (includes linked Applicant Name)
+
 app.get('/api/dp-accounts', async (req, res) => {
   try {
-    const dps = await prisma.dpAccountDetail.findMany({ 
-      include: { applicant: true } 
+    const dps = await prisma.dpAccountDetail.findMany({
+      include: { applicant: true }
     });
     res.json(dps);
   } catch (error) {
@@ -149,20 +160,16 @@ app.get('/api/dp-accounts', async (req, res) => {
   }
 });
 
-// UPDATE: Modify an existing DP account
 app.put('/api/dp-accounts/:id', async (req, res) => {
   const { id } = req.params;
   const { dpName, dpId, isDefault, applicantId } = req.body;
-  
   try {
-    // Enforce the "Only One Default" rule during updates
     if (isDefault) {
       await prisma.dpAccountDetail.updateMany({
         where: { applicantId: Number(applicantId) },
         data: { isDefault: false }
       });
     }
-    
     const updatedDp = await prisma.dpAccountDetail.update({
       where: { id: Number(id) },
       data: { dpName, dpId, isDefault }
@@ -200,36 +207,17 @@ app.delete('/api/dp-accounts/:id', async (req, res) => {
   }
 });
 
-// Applicant API: Fetch all applicants with their bank and DP accounts
-app.get('/api/applicants', async (req, res) => {
-  try {
-    const applicants = await prisma.applicant.findMany({
-      include: {
-        bankAccounts: true,
-        dpAccounts: true
-      }
-    });
-    res.json(applicants);
-  } catch (error) {
-    res.status(500).json({ error: 'Failed to fetch applicants.' });
-  }
-});
-
 // --- IPO MASTER ROUTES ---
 
-// Helper function to safely parse dates from the frontend
-const parseDate = (dateString) => dateString ? new Date(dateString).toISOString() : null;
-
-// CREATE: Add a new manual IPO record
 app.post('/api/ipos', async (req, res) => {
   const { name, ipoType, sourceUrl, openDate, closeDate, price, lotSize, individualQty, sHniQty, bHniQty, allotmentDate, listingDate, ipoSize } = req.body;
   try {
     const ipo = await prisma.ipo.create({
-      data: { 
+      data: {
         name,
         ipoType: ipoType || null,
         sourceUrl: sourceUrl || null,
-        price: Number(price), 
+        price: Number(price),
         lotSize: Number(lotSize),
         individualQty: individualQty ? Number(individualQty) : null,
         sHniQty: sHniQty ? Number(sHniQty) : null,
@@ -247,7 +235,6 @@ app.post('/api/ipos', async (req, res) => {
   }
 });
 
-// READ: Fetch all IPOs
 app.get('/api/ipos', async (req, res) => {
   try {
     const ipos = await prisma.ipo.findMany({ orderBy: { id: 'desc' } });
@@ -257,18 +244,17 @@ app.get('/api/ipos', async (req, res) => {
   }
 });
 
-// UPDATE: Modify an existing IPO record
 app.put('/api/ipos/:id', async (req, res) => {
   const { id } = req.params;
   const { name, ipoType, sourceUrl, openDate, closeDate, price, lotSize, individualQty, sHniQty, bHniQty, allotmentDate, listingDate, ipoSize } = req.body;
   try {
     const updatedIpo = await prisma.ipo.update({
       where: { id: Number(id) },
-      data: { 
+      data: {
         name,
         ipoType: ipoType || null,
         sourceUrl: sourceUrl || null,
-        price: Number(price), 
+        price: Number(price),
         lotSize: Number(lotSize),
         individualQty: individualQty ? Number(individualQty) : null,
         sHniQty: sHniQty ? Number(sHniQty) : null,
@@ -277,7 +263,7 @@ app.put('/api/ipos/:id', async (req, res) => {
         openDate: parseDate(openDate),
         closeDate: parseDate(closeDate),
         allotmentDate: parseDate(allotmentDate),
-        listingDate: parseDate(listingDate) 
+        listingDate: parseDate(listingDate)
       }
     });
     res.json(updatedIpo);
@@ -286,7 +272,6 @@ app.put('/api/ipos/:id', async (req, res) => {
   }
 });
 
-// DELETE: Remove an IPO (Blocked if linked to applications)
 app.delete('/api/ipos/:id', async (req, res) => {
   try {
     await prisma.ipo.delete({ where: { id: Number(req.params.id) } });
@@ -298,15 +283,10 @@ app.delete('/api/ipos/:id', async (req, res) => {
 
 // --- IPO APPLICATION ROUTES ---
 
-// CREATE: Apply for an IPO (Includes instant fund blocking)
 app.post('/api/applications', async (req, res) => {
   const { ipoId, applicantId, bankAccountId, dpAccountId, applicationType, appliedQty, rate, totalAppliedAmount } = req.body;
-  
   try {
-    // Run both the application creation and fund blocking inside a single transaction
     const transactionResult = await prisma.$transaction(async (tx) => {
-      
-      // 1. Create the application record
       const application = await tx.application.create({
         data: {
           ipoId: Number(ipoId),
@@ -320,7 +300,6 @@ app.post('/api/applications', async (req, res) => {
         }
       });
 
-      // 2. Block the funds in the selected bank account
       await tx.bankAccountDetail.update({
         where: { id: Number(bankAccountId) },
         data: {
@@ -340,7 +319,6 @@ app.post('/api/applications', async (req, res) => {
   }
 });
 
-// READ: Fetch Applications (for the dashboard and archive)
 app.get('/api/applications', async (req, res) => {
   try {
     const applications = await prisma.application.findMany({
@@ -349,11 +327,8 @@ app.get('/api/applications', async (req, res) => {
         applicant: true,
         bankAccount: true,
         dpAccount: true,
-        // NEW: Pull the allotment and nested sales data for holding/P&L calculations
-        allotment: { 
-          include: { 
-            sales: true 
-          } 
+        allotment: {
+          include: { sales: true }
         }
       },
       orderBy: { applicationDate: 'desc' }
@@ -364,23 +339,17 @@ app.get('/api/applications', async (req, res) => {
   }
 });
 
-// --- ALLOTMENT PHASE ROUTES ---
-
-// READ: Fetch a single application by ID (for the update screen)
 app.get('/api/applications/:id', async (req, res) => {
   try {
     const application = await prisma.application.findUnique({
       where: { id: Number(req.params.id) },
-      include: { 
-        ipo: true, 
-        applicant: true, 
-        bankAccount: true, 
+      include: {
+        ipo: true,
+        applicant: true,
+        bankAccount: true,
         dpAccount: true,
-        // NEW: Pull the allotment and nested sales data for the sell form
-        allotment: { 
-          include: { 
-            sales: true 
-          } 
+        allotment: {
+          include: { sales: true }
         }
       }
     });
@@ -391,7 +360,6 @@ app.get('/api/applications/:id', async (req, res) => {
   }
 });
 
-// DELETE: Remove an Application and safely unblock funds
 app.delete('/api/applications/:id', async (req, res) => {
   try {
     await prisma.$transaction(async (tx) => {
@@ -399,26 +367,20 @@ app.delete('/api/applications/:id', async (req, res) => {
         where: { id: Number(req.params.id) },
         include: { allotment: { include: { sales: true } } }
       });
-
       if (!appRecord) throw new Error('Application not found.');
 
-      // If the status is still 'Applied', the funds are currently blocked. We must release them.
       if (appRecord.status === 'Applied') {
         await tx.bankAccountDetail.update({
           where: { id: appRecord.bankAccountId },
-          data: { 
-            blockedAmount: { decrement: appRecord.totalAppliedAmount } 
-          }
+          data: { blockedAmount: { decrement: appRecord.totalAppliedAmount } }
         });
       }
 
-      // Maintain relational integrity by deleting child records first
       if (appRecord.allotment) {
         await tx.sale.deleteMany({ where: { allotmentId: appRecord.allotment.id } });
         await tx.allotment.delete({ where: { id: appRecord.allotment.id } });
       }
 
-      // Finally, delete the application
       await tx.application.delete({ where: { id: appRecord.id } });
     });
 
@@ -429,21 +391,18 @@ app.delete('/api/applications/:id', async (req, res) => {
   }
 });
 
-// READ: Fetch DP Accounts with dynamic script-by-script holding portfolio
+// --- DP PORTFOLIO ROUTE ---
+
 app.get('/api/dp-portfolio', async (req, res) => {
   try {
     const dpAccounts = await prisma.dpAccountDetail.findMany({
       include: {
         applicant: true,
         applications: {
-          where: {
-            status: { in: ['Allotted', 'Partially Allotted'] }
-          },
+          where: { status: { in: ['Allotted', 'Partially Allotted'] } },
           include: {
             ipo: true,
-            allotment: {
-              include: { sales: true }
-            }
+            allotment: { include: { sales: true } }
           }
         }
       }
@@ -477,6 +436,7 @@ app.get('/api/dp-portfolio', async (req, res) => {
         applicantName: dp.applicant.name,
         dpName: dp.dpName,
         dpId: dp.dpId,
+        cashBalance: dp.balance || 0,
         totalDpHoldingValue,
         scripts
       };
@@ -488,13 +448,13 @@ app.get('/api/dp-portfolio', async (req, res) => {
   }
 });
 
-// CREATE: Process Allotment & Unblock Funds
+// --- ALLOTMENT PHASE ROUTE (Unblocks ALL + Auto-Debits Bank Ledger) ---
+
 app.post('/api/allotments', async (req, res) => {
   const { applicationId, allottedQty, allottedRate } = req.body;
 
   try {
     const transactionResult = await prisma.$transaction(async (tx) => {
-      // 1. Fetch the original application to get the applied amounts and linked bank account
       const appRecord = await tx.application.findUnique({
         where: { id: Number(applicationId) }
       });
@@ -502,19 +462,16 @@ app.post('/api/allotments', async (req, res) => {
       if (!appRecord) throw new Error('Application not found.');
       if (appRecord.status !== 'Applied') throw new Error('This application has already been processed.');
 
-      // 2. Calculate the math
       const totalAllottedAmount = Number(allottedQty) * Number(allottedRate);
       const refundAmount = appRecord.totalAppliedAmount - totalAllottedAmount;
 
-      // 3. Determine the exact new status
       let newStatus = 'Allotted';
       if (Number(allottedQty) === 0) {
-          newStatus = 'Unallotted';
+        newStatus = 'Unallotted';
       } else if (Number(allottedQty) < appRecord.appliedQty) {
-          newStatus = 'Partially Allotted';
+        newStatus = 'Partially Allotted';
       }
 
-      // 4. Create the Allotment record
       const allotment = await tx.allotment.create({
         data: {
           applicationId: Number(applicationId),
@@ -524,26 +481,42 @@ app.post('/api/allotments', async (req, res) => {
         }
       });
 
-      // 5. Update the Application status
       await tx.application.update({
         where: { id: Number(applicationId) },
         data: { status: newStatus }
       });
 
-      // 6. Release unused funds back to the Bank Account's blocked amount
-      if (refundAmount > 0) {
+      // Release 100% of blocked funds from Bank Account
+      await tx.bankAccountDetail.update({
+        where: { id: appRecord.bankAccountId },
+        data: {
+          blockedAmount: {
+            decrement: appRecord.totalAppliedAmount
+          }
+        }
+      });
 
-        // Inside app.post('/api/allotments') transaction:
-        // Release ALL blocked funds from the Bank Account (refund goes to balance, allotted goes to equity)
-        await tx.bankAccountDetail.update({
-          where: { id: appRecord.bankAccountId },
-          data: { 
-            blockedAmount: { 
-              decrement: refundAmount 
-            } 
+      // Auto-post debit to Bank Account ledger if shares were allotted
+      if (totalAllottedAmount > 0) {
+        const ipoInfo = await tx.ipo.findUnique({ where: { id: appRecord.ipoId } });
+        const txDate = new Date();
+        await tx.accountTransaction.create({
+          data: {
+            transactionDate: txDate,
+            financialYear: getFinancialYear(txDate),
+            txType: 'IPO_ALLOTMENT_DEBIT',
+            fromAccountType: 'BANK',
+            fromAccountId: appRecord.bankAccountId,
+            toAccountType: null,
+            toAccountId: null,
+            amount: totalAllottedAmount,
+            remarks: `IPO Allotment: ${ipoInfo ? ipoInfo.name : 'IPO'} (${allottedQty} @ ₹${allottedRate})`,
+            referenceId: allotment.id
           }
         });
+        await adjustAccountBalance(tx, 'BANK', appRecord.bankAccountId, -totalAllottedAmount);
       }
+
       return { newStatus, refundAmount };
     });
 
@@ -554,15 +527,13 @@ app.post('/api/allotments', async (req, res) => {
   }
 });
 
-// --- EXIT PHASE (SELLING) ROUTE ---
+// --- EXIT PHASE (SELLING) ROUTE (Auto-Credits DP Ledger) ---
 
-// CREATE: Process a Sale and conditionally update status to 'Sold'
 app.post('/api/sales', async (req, res) => {
   const { applicationId, soldQty, soldRate, totalSaleAmount } = req.body;
 
   try {
     const transactionResult = await prisma.$transaction(async (tx) => {
-      // 1. Fetch application and its sales history
       const appRecord = await tx.application.findUnique({
         where: { id: Number(applicationId) },
         include: { allotment: { include: { sales: true } } }
@@ -572,7 +543,6 @@ app.post('/api/sales', async (req, res) => {
         throw new Error('Allotment not found.');
       }
 
-      // 2. Calculate remaining shares
       const totalSoldSoFar = appRecord.allotment.sales.reduce((sum, s) => sum + s.soldQty, 0);
       const remainingQty = appRecord.allotment.allottedQty - totalSoldSoFar;
       const currentSoldQty = Number(soldQty);
@@ -581,7 +551,6 @@ app.post('/api/sales', async (req, res) => {
         throw new Error(`Cannot sell more than you hold. Remaining shares: ${remainingQty}`);
       }
 
-      // 3. Create the partial or full sale record
       const sale = await tx.sale.create({
         data: {
           allotmentId: appRecord.allotment.id,
@@ -591,7 +560,25 @@ app.post('/api/sales', async (req, res) => {
         }
       });
 
-      // 4. If everything is sold, mark the application as 'Sold' to move it to the Archive
+      // Auto-post credit to DP Account ledger (entered price is net of charges)
+      const ipoInfo = await tx.ipo.findUnique({ where: { id: appRecord.ipoId } });
+      const saleTxDate = sale.saleDate || new Date();
+      await tx.accountTransaction.create({
+        data: {
+          transactionDate: saleTxDate,
+          financialYear: getFinancialYear(saleTxDate),
+          txType: 'IPO_SALE_CREDIT',
+          fromAccountType: null,
+          fromAccountId: null,
+          toAccountType: 'DP',
+          toAccountId: appRecord.dpAccountId,
+          amount: Number(totalSaleAmount),
+          remarks: `IPO Sale: ${ipoInfo ? ipoInfo.name : 'IPO'} (${currentSoldQty} @ ₹${soldRate})`,
+          referenceId: sale.id
+        }
+      });
+      await adjustAccountBalance(tx, 'DP', appRecord.dpAccountId, Number(totalSaleAmount));
+
       if (totalSoldSoFar + currentSoldQty === appRecord.allotment.allottedQty) {
         await tx.application.update({
           where: { id: Number(applicationId) },
@@ -609,27 +596,165 @@ app.post('/api/sales', async (req, res) => {
   }
 });
 
+// --- ACCOUNT TRANSACTION LEDGER ROUTES ---
+
+// CREATE: Transfer, Opening Balance, External Deposit, or Withdrawal
+app.post('/api/account-transactions', async (req, res) => {
+  const { transactionDate, txType, fromAccountType, fromAccountId, toAccountType, toAccountId, amount, remarks } = req.body;
+  const amt = Number(amount);
+
+  if (!amt || amt <= 0) {
+    return res.status(400).json({ error: 'Amount must be greater than 0.' });
+  }
+  if (
+    txType === 'TRANSFER' &&
+    fromAccountType === toAccountType &&
+    Number(fromAccountId) === Number(toAccountId)
+  ) {
+    return res.status(400).json({ error: 'From and To accounts cannot be the same.' });
+  }
+
+  try {
+    const txDate = transactionDate ? new Date(transactionDate) : new Date();
+    const record = await prisma.$transaction(async (tx) => {
+      const created = await tx.accountTransaction.create({
+        data: {
+          transactionDate: txDate,
+          financialYear: getFinancialYear(txDate),
+          txType,
+          fromAccountType: fromAccountType || null,
+          fromAccountId: fromAccountId ? Number(fromAccountId) : null,
+          toAccountType: toAccountType || null,
+          toAccountId: toAccountId ? Number(toAccountId) : null,
+          amount: amt,
+          remarks: remarks || null
+        }
+      });
+
+      if (created.fromAccountType && created.fromAccountId) {
+        await adjustAccountBalance(tx, created.fromAccountType, created.fromAccountId, -amt);
+      }
+      if (created.toAccountType && created.toAccountId) {
+        await adjustAccountBalance(tx, created.toAccountType, created.toAccountId, amt);
+      }
+
+      return created;
+    });
+
+    res.status(201).json(record);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Failed to record transaction.' });
+  }
+});
+
+// READ: FY-wise summary and detailed transaction list
+app.get('/api/account-transactions', async (req, res) => {
+  const { fy, accountType, accountId } = req.query;
+  try {
+    const allTx = await prisma.accountTransaction.findMany({
+      orderBy: [{ transactionDate: 'desc' }, { id: 'desc' }]
+    });
+
+    const banks = await prisma.bankAccountDetail.findMany({ include: { applicant: true } });
+    const dps = await prisma.dpAccountDetail.findMany({ include: { applicant: true } });
+
+    const bankMap = {};
+    banks.forEach(b => { bankMap[b.id] = `${b.applicant.name} - ${b.bankName} (${b.accountNo})`; });
+    const dpMap = {};
+    dps.forEach(d => { dpMap[d.id] = `${d.applicant.name} - ${d.dpName} (${d.dpId})`; });
+
+    const formatAccount = (type, id) => {
+      if (!type || !id) return 'External';
+      return type === 'BANK' ? (bankMap[id] || `Bank #${id}`) : (dpMap[id] || `DP #${id}`);
+    };
+
+    const availableYears = [...new Set(allTx.map(t => t.financialYear))].sort().reverse();
+
+    const filtered = allTx.filter(t => {
+      if (fy && fy !== 'ALL' && t.financialYear !== fy) return false;
+      if (accountType && accountId) {
+        const idNum = Number(accountId);
+        const matchFrom = t.fromAccountType === accountType && t.fromAccountId === idNum;
+        const matchTo = t.toAccountType === accountType && t.toAccountId === idNum;
+        if (!matchFrom && !matchTo) return false;
+      }
+      return true;
+    });
+
+    const enriched = filtered.map(t => ({
+      ...t,
+      fromLabel: formatAccount(t.fromAccountType, t.fromAccountId),
+      toLabel: formatAccount(t.toAccountType, t.toAccountId)
+    }));
+
+    let totalInflow = 0;
+    let totalOutflow = 0;
+    enriched.forEach(t => {
+      if (accountType && accountId) {
+        const idNum = Number(accountId);
+        if (t.toAccountType === accountType && t.toAccountId === idNum) totalInflow += t.amount;
+        if (t.fromAccountType === accountType && t.fromAccountId === idNum) totalOutflow += t.amount;
+      } else {
+        if (!t.fromAccountType && t.toAccountType) totalInflow += t.amount;
+        if (t.fromAccountType && !t.toAccountType) totalOutflow += t.amount;
+      }
+    });
+
+    res.json({
+      availableYears,
+      summary: {
+        totalInflow,
+        totalOutflow,
+        netFlow: totalInflow - totalOutflow,
+        txCount: enriched.length
+      },
+      transactions: enriched
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Failed to load transactions.' });
+  }
+});
+
+// DELETE: Reverse balances and remove transaction
+app.delete('/api/account-transactions/:id', async (req, res) => {
+  try {
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.accountTransaction.findUnique({
+        where: { id: Number(req.params.id) }
+      });
+      if (!existing) throw new Error('Transaction not found.');
+
+      if (existing.fromAccountType && existing.fromAccountId) {
+        await adjustAccountBalance(tx, existing.fromAccountType, existing.fromAccountId, existing.amount);
+      }
+      if (existing.toAccountType && existing.toAccountId) {
+        await adjustAccountBalance(tx, existing.toAccountType, existing.toAccountId, -existing.amount);
+      }
+
+      await tx.accountTransaction.delete({ where: { id: existing.id } });
+    });
+
+    res.json({ message: 'Transaction deleted and balances reversed.' });
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Failed to delete transaction.' });
+  }
+});
+
 // --- DEVELOPER / TESTING TOOLS ROUTES ---
 
-// DELETE: Reset all transaction tables while keeping Master Data intact
 app.delete('/api/dev/reset-transactions', async (req, res) => {
   try {
     await prisma.$transaction(async (tx) => {
-      // 1. Delete Sales (Must be deleted first as they depend on Allotments)
       await tx.sale.deleteMany({});
-      
-      // 2. Delete Allotments (Must be deleted before Applications)
       await tx.allotment.deleteMany({});
-      
-      // 3. Delete Applications (Leaves Master Data untouched)
       await tx.application.deleteMany({});
-      
-      // 4. Reset all Bank Account blocked amounts back to ₹0
-      await tx.bankAccountDetail.updateMany({
-        data: { blockedAmount: 0 }
-      });
+      await tx.accountTransaction.deleteMany({});
+      await tx.bankAccountDetail.updateMany({ data: { blockedAmount: 0, balance: 0 } });
+      await tx.dpAccountDetail.updateMany({ data: { balance: 0 } });
     });
-    
+
     res.json({ message: 'Transactional data reset successfully.' });
   } catch (error) {
     console.error(error);
@@ -637,31 +762,35 @@ app.delete('/api/dev/reset-transactions', async (req, res) => {
   }
 });
 
-// --- DEVELOPER / TESTING TOOLS ROUTES ---
-
-// DELETE: Reset all transaction tables while keeping Master Data intact
-app.delete('/api/dev/reset-transactions', async (req, res) => {
+// POST: Recalculate blockedAmount on all Bank Accounts from active 'Applied' applications
+app.post('/api/dev/recalc-blocked', async (req, res) => {
   try {
     await prisma.$transaction(async (tx) => {
-      // 1. Delete Sales (Must be deleted first as they depend on Allotments)
-      await tx.sale.deleteMany({});
-      
-      // 2. Delete Allotments (Must be deleted before Applications)
-      await tx.allotment.deleteMany({});
-      
-      // 3. Delete Applications (Leaves Master Data untouched)
-      await tx.application.deleteMany({});
-      
-      // 4. Reset all Bank Account blocked amounts back to ₹0
-      await tx.bankAccountDetail.updateMany({
-        data: { blockedAmount: 0 }
+      // 1. Reset all blocked amounts to 0
+      await tx.bankAccountDetail.updateMany({ data: { blockedAmount: 0 } });
+
+      // 2. Sum only applications that are genuinely still 'Applied'
+      const activeApplied = await tx.application.findMany({
+        where: { status: 'Applied' }
       });
+
+      const sums = {};
+      activeApplied.forEach(app => {
+        sums[app.bankAccountId] = (sums[app.bankAccountId] || 0) + Number(app.totalAppliedAmount || 0);
+      });
+
+      for (const [bankId, total] of Object.entries(sums)) {
+        await tx.bankAccountDetail.update({
+          where: { id: Number(bankId) },
+          data: { blockedAmount: total }
+        });
+      }
     });
-    
-    res.json({ message: 'Transactional data reset successfully.' });
+
+    res.json({ message: 'Blocked amounts recalculated from active Applied bids.' });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: 'Failed to reset transactional data.' });
+    res.status(500).json({ error: 'Failed to recalculate blocked amounts.' });
   }
 });
 
